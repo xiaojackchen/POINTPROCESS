@@ -116,7 +116,8 @@ public:	// 以下是后来添加的
 		VertiMoveFlag,
 		End
 	};
-	State FindInitialState;	//	定义一个名为FindInitialState的枚举变量
+	State FindInitialState;	// 「初始焊点」按钮的状态机（定时器 9 → FindInitial）
+	State FindAngleState;	// 「初始角度」按钮的状态机（定时器 12 → FindAngle），两个流程互不干扰
 
 	// 标志位
 	//Camera camera;

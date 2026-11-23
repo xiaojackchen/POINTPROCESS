@@ -162,6 +162,9 @@ CPage1Dlg::CPage1Dlg(CWnd* pParent /*=NULL*/)	// CPage1Dlg ÀàµÄ¹¹Ôìº¯ÊıÊµÏÖ£¬ÓÃÓ
 	, horitemp(0)
 	, vertitemp(0)
 	, LineDistance(0)// ¿Ø¼şIDC_EDIT7 (Edit Control)¶ÔÓ¦µÄ±äÁ¿
+	, m_bLimitTest(FALSE)
+	, m_lastLimitMask(0xFF)// ÏŞÎ»²âÊÔ£º³õÊ¼ÖÃÎª¡¸Î´¼ÇÂ¼¡¹£¬Ê×´Î¶Áµ½´¥·¢¼´ÌáÊ¾
+	, m_vTopVertOut(0.0)
 {
 
 }
@@ -171,19 +174,98 @@ CPage1Dlg::~CPage1Dlg()
 	//KillTimer(13);
 }
 
+//---------------------------------------------------------------------------
+// Safe numeric DDX helpers.
+// The wide-char _snwscanf_s (used by MFC as _sntscanf_s) in MSVC 14.0 does NOT
+// stop at the terminating '\0'; it keeps scanning up to "count" characters.
+// MFC's AfxTextFloatFormat / _Afx_DDX_TextWithFormat pass an UNINITIALIZED stack
+// buffer, so leftover characters from the previous field get parsed too
+// (e.g. vertical "0.3" leaves '3' behind, making horizontal "0" parse as 3).
+// Use a zero-initialized buffer and _tcstod/_tcstol, which stop at '\0'.
+//---------------------------------------------------------------------------
+static void DDX_TextFloatSafe(CDataExchange* pDX, int nIDC, float& value)
+{
+	HWND hWnd = pDX->PrepareEditCtrl(nIDC);
+	TCHAR sz[64] = { 0 };
+	if (pDX->m_bSaveAndValidate)
+	{
+		::GetWindowText(hWnd, sz, _countof(sz));
+		TCHAR* end = nullptr;
+		double d = _tcstod(sz, &end);
+		if (end == sz)
+		{
+			AfxMessageBox(AFX_IDP_PARSE_REAL);
+			pDX->Fail();
+		}
+		value = (float)d;
+	}
+	else
+	{
+		_stprintf_s(sz, _countof(sz), _T("%.6g"), (double)value);
+		::SetWindowText(hWnd, sz);
+	}
+}
+
+static void DDX_TextDoubleSafe(CDataExchange* pDX, int nIDC, double& value)
+{
+	HWND hWnd = pDX->PrepareEditCtrl(nIDC);
+	TCHAR sz[64] = { 0 };
+	if (pDX->m_bSaveAndValidate)
+	{
+		::GetWindowText(hWnd, sz, _countof(sz));
+		TCHAR* end = nullptr;
+		double d = _tcstod(sz, &end);
+		if (end == sz)
+		{
+			AfxMessageBox(AFX_IDP_PARSE_REAL);
+			pDX->Fail();
+		}
+		value = d;
+	}
+	else
+	{
+		_stprintf_s(sz, _countof(sz), _T("%.15g"), value);
+		::SetWindowText(hWnd, sz);
+	}
+}
+
+static void DDX_TextIntSafe(CDataExchange* pDX, int nIDC, int& value)
+{
+	HWND hWnd = pDX->PrepareEditCtrl(nIDC);
+	TCHAR sz[64] = { 0 };
+	if (pDX->m_bSaveAndValidate)
+	{
+		::GetWindowText(hWnd, sz, _countof(sz));
+		TCHAR* end = nullptr;
+		long n = _tcstol(sz, &end, 10);
+		if (end == sz)
+		{
+			AfxMessageBox(AFX_IDP_PARSE_INT);
+			pDX->Fail();
+		}
+		value = (int)n;
+	}
+	else
+	{
+		_stprintf_s(sz, _countof(sz), _T("%d"), value);
+		::SetWindowText(hWnd, sz);
+	}
+}
+
 void CPage1Dlg::DoDataExchange(CDataExchange* pDX)	// CPage1Dlg ÀàµÄÊı¾İ½»»»º¯ÊıÊµÏÖ£¬ÓÃÓÚ½«Êı¾İ´Ó¶Ô»°¿ò¿Ø¼ş¸´ÖÆµ½³ÉÔ±±äÁ¿»ò´Ó³ÉÔ±±äÁ¿¸´ÖÆµ½¶Ô»°¿ò¿Ø¼ş¡£
 {
 	CDialogEx::DoDataExchange(pDX);
-	DDX_Text(pDX, IDC_EDIT1, m_edit1);	// IDC_EDIT1 ¿Ø¼ş <--> m_edit1 ±äÁ¿
-	DDX_Text(pDX, IDC_EDIT2, m_edit2);
-	DDX_Text(pDX, IDC_EDIT3, m_edit3);
-	DDX_Text(pDX, IDC_EDIT4, m_edit4);
+	DDX_TextFloatSafe(pDX, IDC_EDIT1, m_edit1);	// IDC_EDIT1 ¿Ø¼ş <--> m_edit1 ±äÁ¿
+	DDX_TextFloatSafe(pDX, IDC_EDIT2, m_edit2);
+	DDX_TextFloatSafe(pDX, IDC_EDIT3, m_edit3);
+	DDX_TextFloatSafe(pDX, IDC_EDIT4, m_edit4);
 	DDX_Text(pDX, IDC_STATIC1, m_static1);
-	DDX_Text(pDX, IDC_EDIT5, m_motorT);
-	DDX_Text(pDX, IDC_EDIT8, selfrotateangle);
-	DDX_Text(pDX, IDC_EDIT9, horitemp);
-	DDX_Text(pDX, IDC_EDIT10, vertitemp);
-	DDX_Text(pDX, IDC_EDIT7, LineDistance);
+	DDX_TextIntSafe(pDX, IDC_EDIT5, m_motorT);
+	DDX_TextDoubleSafe(pDX, IDC_EDIT8, selfrotateangle);
+	DDX_TextDoubleSafe(pDX, IDC_EDIT9, horitemp);
+	DDX_TextDoubleSafe(pDX, IDC_EDIT10, vertitemp);
+	DDX_TextDoubleSafe(pDX, IDC_EDIT7, LineDistance);
+	DDX_Check(pDX, IDC_CHECK_LIMIT_TEST, m_bLimitTest);	// ÏŞÎ»²âÊÔÄ£Ê½¸´Ñ¡¿ò
 }
 
 // CPage1Dlg ÀàµÄÏûÏ¢Ó³Éä±íÊµÏÖ£¬ÓÃÓÚ´¦Àí¶Ô»°¿òµÄÏûÏ¢¡£
@@ -218,6 +300,11 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_EN_CHANGE(IDC_EDIT2, &CPage1Dlg::OnEnChangeEdit2)
 	ON_EN_CHANGE(IDC_EDIT7, &CPage1Dlg::OnEnChangeEdit7)
 	ON_STN_CLICKED(IDC_STATIC1, &CPage1Dlg::OnStnClickedStatic1)
+	ON_EN_CHANGE(IDC_EDIT4, &CPage1Dlg::OnEnChangeEdit4)
+	ON_EN_CHANGE(IDC_EDIT3, &CPage1Dlg::OnEnChangeEdit3)
+	ON_EN_CHANGE(IDC_EDIT9, &CPage1Dlg::OnEnChangeEdit9)
+	ON_BN_CLICKED(IDC_CHECK_LIMIT_TEST, &CPage1Dlg::OnBnClickedCheckLimitTest)
+	ON_BN_CLICKED(IDC_BUTTON_VERT_TEST, &CPage1Dlg::OnBnClickedButtonVertTest)
 END_MESSAGE_MAP()
 // ÈÕÖ¾Ğ´Èë½Ó¿Ú
 bool WriteToLogEnd(const CString& filePath, const CString& message){
@@ -284,7 +371,7 @@ int Tcount = 0; int datCount = 0;
 bool H_end_flag = false;//Ë®Æ½Ä©¶Ë±êÖ¾Î»
 bool V_end_flag = false;//ÊúÖ±Ä©¶Ë±êÖ¾Î»
 bool H_over = false;//Ë®Æ½»¬¿é³õÊ¼Î»ÖÃµ÷ÕûÍê³É±êÖ¾Î»
-void CPage1Dlg::RobotInit() {//»úÆ÷ÈË³õÊ¼»¯
+void CPage1Dlg::RobotInit() {// ³õÊ¼Î»ÖÃ¹éÁã£ºÏÈË®Æ½£¨×²ºóÏŞÎ»¡úÉì³ö30mm£©£¬ÔÙÊúÖ±£¨Éıµ½ÉÏÏŞÎ»¡úÏòÏÂ»ØËõ35mm£©
 	//·ÀÖ¹´®¿Ú¶Ï¿ª
 	if (Port1.InitPort(5, 115200)||Port2.InitPort(6, 921600)) {//ÅĞ¶Ï´®¿ÚÊÇ·ñ´ò¿ª
 		AfxMessageBox(_T("´ò¿ª´®¿ÚÊ§°Ü"));
@@ -293,7 +380,7 @@ void CPage1Dlg::RobotInit() {//»úÆ÷ÈË³õÊ¼»¯
 	R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
 	if (!H_over)
 	{
-		R1.LinearV[Hori] = (H_end_flag ? 5.0 : -5.0);
+		R1.LinearV[Hori] = (H_end_flag ? 1.0 : -1.0);//mm/s
 		if (!H_end_flag) {//Ã»µ½Ä©¶Ë£¬ÅĞ¶ÏÎ»ÖÃ
 						  //²ÉÑùÏŞÎ»¿ª¹Ø
 			unsigned char LimitSwitch;//¿ª¹Ø£º£¨ºó£¬ÖĞ£¬Ç°£¬ÉÏ£¬ÏÂ£©
@@ -305,13 +392,13 @@ void CPage1Dlg::RobotInit() {//»úÆ÷ÈË³õÊ¼»¯
 				return;//´¦Àí³¬Éù²¨¼°¿ª¹Ø
 			R1.Switch2Position(LimitSwitch);//»ñÈ¡Î»ÖÃĞÅÏ¢
 											//ÅĞ¶Ï»úÆ÷ÈËÎ»ÖÃ
-			if (!R1.Position[0])//ÊúÖ±»¬¿éµ½ÁË×îºó
+			if (!R1.Position[Back])// Ë®Æ½»¬¿é¶¥µ½ºóÏŞÎ»£¨Position[0] ¼´ Back£©
 			{
 				H_end_flag = true;//Ä©¶Ë±êÖ¾Î»ÖÃÎªtrue
 				R1.Position[Back] = true;
 			}
 		}
-		else if (R1.updata_hori_status()) {//ÅĞ¶Ï»úÆ÷ÈËË®Æ½»¬¿éÊÇ·ñ´ïµ½Ä¿±êÎ»ÖÃ
+		else if (R1.updata_hori_status()) {// ÒÑµ½ºóÏŞÎ»£¬ÅĞ¶Ï¶¨¾àÉì³öÊÇ·ñµ½´ï TargetHoriOutInitial(30mm)
 			H_end_flag = false;//Ä©¶Ë±êÖ¾Î»ÖÃÎªfalse
 			R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
 			R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
@@ -335,12 +422,14 @@ void CPage1Dlg::RobotInit() {//»úÆ÷ÈË³õÊ¼»¯
 	}
 	if(H_over)
 	{
-		//R1.LinearV[Vert] = (V_end_flag ? -2.0 : 2.0);
-		if (!V_end_flag) { R1.LinearV[Vert] = 5.0; }
-		else { R1.LinearV[Vert] = -5.0; }
+		// ÊúÖ±¶ÎÁ½½×¶Î£º¢Ù ÉÏÉı¶¥µ½ÉÏÏŞÎ» ¢Ú ´ÓÉÏÏŞÎ»ÏòÏÂ»ØËõ TargetVertOutInitial(35mm)
+		// ·½ÏòÔ¼¶¨£¨Í¬ Verti_Move£©£ºLinearV[Vert] Îª¸º => VertOut Ôö¼Ó => ÉÏÉı£»
+		//                         LinearV[Vert] ÎªÕı => VertOut ¼õÉÙ => ÏÂ½µ
 
-		if (!V_end_flag) {//Ã»µ½Ä©¶Ë£¬ÅĞ¶ÏÎ»ÖÃ
-						  //²ÉÑùÏŞÎ»¿ª¹Ø
+		if (!V_end_flag) {// ½×¶ÎÒ»£ºÉÏÉı£¬µÈ´ıÉÏÏŞÎ»ĞÅºÅ
+			R1.LinearV[Vert] = -1;	//¸ºËÙ¶È = ÉÏÉı
+			// Óë¾É°æÒ»ÖÂ£ºµÚÒ»½×¶Î²»»ı·Ö VertOut£¬µ½¶¥Ê±µÄÖµ×÷ÎªµÚ¶ş½×¶Î»ØËõµÄ»ù×¼
+			// ²ÉÑùÏŞÎ»¿ª¹Ø
 			unsigned char LimitSwitch;//¿ª¹Ø£º£¨ºó£¬ÖĞ£¬Ç°£¬ÉÏ£¬ÏÂ£©
 			Port2.Sample(2);//²ÉÑùÏŞÎ»¿ª¹Ø
 			while (!Port2.c_Recvd) Sleep(5);//µÈ´ı²ÉÑùÍê³É
@@ -350,20 +439,33 @@ void CPage1Dlg::RobotInit() {//»úÆ÷ÈË³õÊ¼»¯
 				return;//´¦Àí³¬Éù²¨¼°¿ª¹Ø
 			R1.Switch2Position(LimitSwitch);//»ñÈ¡Î»ÖÃĞÅÏ¢
 											//ÅĞ¶Ï»úÆ÷ÈËÎ»ÖÃ
-			if (!R1.Position[4])//ÊúÖ±»¬¿éµ½ÁË×îºó
+			if (!R1.Position[Up])// ÊúÖ±»¬¿é¶¥µ½ÉÏÎ»ÏŞÎ»£¨Position[3] ¼´ Up£¬¶ÔÓ¦ PA4 / Ô­ÀíÍ¼ UP£©
 			{
 				V_end_flag = true;//Ä©¶Ë±êÖ¾Î»ÖÃÎªtrue
-				R1.Position[Down] = true;
+				R1.Position[Up] = true;
+				m_vTopVertOut = R1.VertOut;// ¼ÇÂ¼µ½¶¥Î»ÖÃ£¬×÷ÎªÏòÏÂ»ØËõ 35mm µÄ»ù×¼
+
+				// µ½¶¥ºóÁ¢¼´Í£»ú£¬±ÜÃâ±¾ tick Ä©Î²ÔÙÏÂ·¢Ò»´ÎÉÏÉıËÙ¶È¡¢¼ÌĞø¶¥×¡ÏŞÎ»
+				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
+				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
+				Port1.MotorCtrl(R1.PSC);//·¢ËÍ¿ØÖÆĞÅºÅ£¨È«Áã£©
+				return;
 			}
 		}
-		else if (R1.updata_verti_status()) {//ÅĞ¶Ï»úÆ÷ÈËË®Æ½»¬¿éÊÇ·ñ´ïµ½Ä¿±êÎ»ÖÃ
-			V_end_flag = false;//Ä©¶Ë±êÖ¾Î»ÖÃÎªfalse
-			R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-			R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-			Port1.MotorCtrl(R1.PSC);//·¢ËÍ¿ØÖÆĞÅºÅ
-			KillTimer(2);//¹Ø±Õ¶¨Ê±Æ÷
-			H_over = false;
-			return;
+		else {// ½×¶Î¶ş£º´ÓÉÏÏŞÎ»ÏòÏÂ»ØËõ TargetVertOutInitial(35mm)
+			R1.LinearV[Vert] = 1;		//ÕıËÙ¶È = ÏÂ½µ
+			R1.updata_verti_status();	//½öÓÃÓÚÍÆ½ø VertOut »ı·Ö£»Æä·µ»ØÖµ°´¾ø¶ÔãĞÖµÅĞ¶Ï£¬´Ë´¦²»²ÉÓÃ
+			// Ïà¶Ôµ½¶¥»ù×¼ÏÂ½µ 35mm ¼´Í£¡£
+			// ²»ÄÜ¼Ó VertOut<=0 µÄ¶µµ×£ºµ½¶¥Ê±»ù×¼ÈÔÊÇ 0£¬µÚÒ»ÅÄ»ı·Öµ½ -0.125 ¾Í»áÎóÅĞµ½Î»¡£
+			if (R1.VertOut >= R1.TargetVertOutInitial) {
+				V_end_flag = false;//Ä©¶Ë±êÖ¾Î»ÖÃÎªfalse
+				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
+				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
+				Port1.MotorCtrl(R1.PSC);//·¢ËÍ¿ØÖÆĞÅºÅ
+				KillTimer(2);//¹Ø±Õ¶¨Ê±Æ÷
+				H_over = false;
+				return;
+			}
 		}
 		UpdateData(TRUE);
 		// ½« bool ºÍ double ÀàĞÍ×ª»»Îª×Ö·û´®
@@ -413,6 +515,9 @@ void CPage1Dlg::OnBnClickedButton3(){
 	KillTimer(12);
 	KillTimer(13);
 	KillTimer(14);
+	KillTimer(15);                                  // ÏŞÎ»²âÊÔ¼àÊÓÒ»²¢Í£Ö¹
+	CheckDlgButton(IDC_CHECK_LIMIT_TEST, BST_UNCHECKED);
+	m_bLimitTest = FALSE;
 	if (g_videoFileCap.isOpened())
 		g_videoFileCap.release();
 	// ¼±Í££ºÈôÒÑÓĞÊÓÆµÖ¡»º´æ£¬Ö®ºó¡°Ö±Ïß·½³ÌÏÔÊ¾¡±Ê¹ÓÃ¼±Í£Ë²¼äµÄÖ¡
@@ -512,6 +617,7 @@ void CPage1Dlg::OnBnClickedButton5(){
 
 	R1.HoriOut = 0.0;	// ³õÊ¼¸´Î»ÏÈÇåÁã£¬ÓÃÓÚupdata_hori_status()ºÍupdata_verti_status()
 	R1.VertOut = 0.0;
+	m_vTopVertOut = 0.0;	// ÊúÖ±¶Îµ½¶¥»ù×¼¸´Î»
 
 	SetTimer(2, 250, nullptr);  // µÚÒ»¸ö²ÎÊıÊÇ¶¨Ê±Æ÷ ID£¬µÚ¶ş¸ö²ÎÊıÊÇ¼ä¸ôÊ±¼ä£¨ºÁÃë£©
 	H_end_flag = false;
@@ -837,7 +943,76 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 		DrawVideoOverlay(display, g_videoData);
 		ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
 	}
+	if (nIDEvent == 15) {	// ÏŞÎ»²âÊÔÄ£Ê½£º¶¨Ê±²ÉÑùÏŞÎ»¿ª¹Ø
+		LimitTestTick();
+	}
 	CDialogEx::OnTimer(nIDEvent);  // µ÷ÓÃ»ùÀàµÄ OnTimer
+}
+
+// ÏŞÎ»²âÊÔÄ£Ê½£º¹´Ñ¡ºóÃ¿ 100ms ²ÉÑùÒ»´ÎÏŞÎ»¿ª¹Ø£¬ÊµÊ±Ë¢ĞÂ×´Ì¬²¢ÔÚ´¥·¢Ê±µ¯´°
+void CPage1Dlg::OnBnClickedCheckLimitTest()
+{
+	// Ö±½Ó¶Á¿Ø¼ş×´Ì¬£¬²»ÓÃ UpdateData(TRUE)£ººóÕß»áÁ¬´øĞ£ÑéËùÓĞ±à¼­¿ò£¬
+	// Ò»µ©ÓĞ±à¼­¿òÄÚÈİ·Ç·¨¾ÍÕûÌåÊ§°Ü£¬¸´Ñ¡¿ò×´Ì¬·´¶ø¶Á²»µ½
+	m_bLimitTest = (IsDlgButtonChecked(IDC_CHECK_LIMIT_TEST) == BST_CHECKED);
+	if (m_bLimitTest) {
+		m_lastLimitMask = 0xFF;   // ÖÃÎª¡¸Î´¼ÇÂ¼¡¹£¬±£Ö¤½øÈë²âÊÔºóÊ×´Î¶Áµ½´¥·¢¾ÍÌáÊ¾
+		SetTimer(15, 100, nullptr);
+	}
+	else {
+		KillTimer(15);
+		m_lastLimitMask = 0xFF;
+		SetDlgItemText(IDC_STATIC_LIMIT, _T("ÏŞÎ»: -"));
+	}
+}
+
+// Ò»´ÎÏŞÎ»²ÉÑù£º¶Á´®¿Ú -> ½âÎö¿ª¹Ø×Ö½Ú -> Ë¢ĞÂ×´Ì¬ÎÄ±¾ -> ´¥·¢Ê±µ¯´°
+void CPage1Dlg::LimitTestTick()
+{
+	// ²ÉÑù³¬Éù²¨¼°ÏŞÎ»¿ª¹Ø£¨Óë RobotInit ÏàÍ¬µÄÈ¡Êı·½Ê½£©
+	Port2.c_Recvd = false;
+	Port2.Sample(2);// ×¢Òâ£ºSample ³É¹¦Ê±Ò²·µ»Ø false£¬Ö»ÄÜ¿¿ c_Recvd ÅĞ¶ÏÊÇ·ñÊÕµ½»Ø°ü
+
+	// ´ø³¬Ê±µÈ´ı»Ø°ü£º´®¿ÚÎŞÏìÓ¦Ê±×î¶àµÈ 200ms ¾ÍÌø¹ı±¾ tick£¬±ÜÃâ¿¨ËÀ UI Ïß³Ì
+	int waited = 0;
+	while (!Port2.c_Recvd && waited < 200) {
+		Sleep(5);
+		waited += 5;
+	}
+	if (!Port2.c_Recvd) return;	// ±¾´ÎÎŞ»Ø°ü£¬±£³ÖÉÏ´ÎÏÔÊ¾
+	Port2.c_Recvd = false;
+
+	unsigned short UsDigital = 0;
+	unsigned char LimitSwitch = 0xFF;
+	if (process_data(Port2.data, NULL, NULL, &UsDigital, &LimitSwitch) < 1)
+		return;
+
+	// Î»Ğò£ºbit4=ºó, bit3=ÖĞ, bit2=Ç°, bit1=ÉÏ, bit0=ÏÂ£»¸ÃÎ»Îª 0 ±íÊ¾ÏŞÎ»ÒÑ´¥·¢
+	static const TCHAR* kLimitName[5] = { _T("ºó"), _T("ÖĞ"), _T("Ç°"), _T("ÉÏ"), _T("ÏÂ") };
+	CString status, hit;
+	unsigned char mask = 0;
+	for (int i = 0; i < 5; i++) {
+		bool triggered = ((LimitSwitch >> (4 - i)) & 1) == 0;
+		CString item;
+		item.Format(_T("%s:%d"), kLimitName[i], triggered ? 1 : 0);
+		status += item;
+		if (i < 4) status += _T(" ");
+		if (triggered) {
+			mask |= (1 << i);
+			if (!hit.IsEmpty()) hit += _T("¡¢");
+			hit += kLimitName[i];
+		}
+	}
+	SetDlgItemText(IDC_STATIC_LIMIT, _T("ÏŞÎ»: ") + status);
+
+	// Ö»ÔÚ´¥·¢¼¯ºÏ·¢Éú±ä»¯Ê±µ¯´°£¬±ÜÃâÏŞÎ»³ÖĞø´¥·¢ÆÚ¼äÃ¿ 100ms ·´¸´µ¯
+	if (mask == m_lastLimitMask) return;
+	m_lastLimitMask = mask;
+	if (mask == 0) return;		// È«²¿ËÉ¿ª£¬Ö»¸üĞÂÏÔÊ¾£¬²»µ¯´°
+
+	CString msg;
+	msg.Format(_T("ÒÑµ½ÏŞÎ»£º%s"), hit);
+	AfxMessageBox(msg);
 }
 
 void CPage1Dlg::OnBnClickedButton8()
@@ -1310,7 +1485,7 @@ void CPage1Dlg::OnBnClickedButtonLoadVideo()
 	g_captureFailCount = 0;
 
 	// 100 ms ¶¨Ê±Æ÷£ºÃ¿Ãë´¦Àí 10 Ö¡
-	SetTimer(13, 100, nullptr);
+	SetTimer(13, 200, nullptr);
 }
 
 // °´ÊÓÆµ±êÖ¾Î»»ñÈ¡Ò»Ö¡£º±êÖ¾Î»Îª 1 ¶ÁÈ¡ÊÓÆµÖ¡£¬Îª 0 ¶ÁÈ¡ÉãÏñÍ·Ö¡
@@ -1731,7 +1906,7 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	return false;
 }
 
-//Ñ°ÕÒ³õÊ¼º¸½ÓÎ»ÖÃ
+// Ñ°ÕÒ³õÊ¼º¸½ÓÎ»ÖÃ£ºÇå¿Õ²ÉÑù¡¢¸´Î»É¨Ãè×´Ì¬£¬Æô¶¯¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©
 void CPage1Dlg::OnBnClickedButton15()
 {
 	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
@@ -1750,7 +1925,7 @@ void CPage1Dlg::OnBnClickedButton15()
 //vector<double> angles;
 //double Angle1 = 0.0;
 //double Angle1Target = -20.0;
-void CPage1Dlg::FindInitial()	//ÒÔĞ¡³µÂÖ¾àÖĞĞÄÎªÖĞĞÄĞı×ª
+void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º×ÔÊÊÓ¦É¨Ãè ¡ú ÄâºÏËã½Ç ¡ú ×ª½Ç¶Ô×¼
 {
 	UpdateData(TRUE);
 	switch (R1.FindInitialState)
@@ -1883,7 +2058,8 @@ bool CPage1Dlg::RobotScan(double SetAngle, bool enableCamera, bool kf)
 
 	if ((SetAngle >= 0 && R1.AngleOut >= R1.TargetAngleOut) || (SetAngle <= 0 && R1.AngleOut <= R1.TargetAngleOut) || (abs(R1.AngleOut - R1.TargetAngleOut)<0.05))
 	{
-		KillTimer(7);	// ½áÊø¶¨Ê±Æ÷
+		// ¶¨Ê±Æ÷ÓÉµ÷ÓÃ·½£¨FindAngle µÄ TurnNormal ·ÖÖ§£©Í³Ò»¹Ø±Õ£»
+		// Ô­ÏÈÕâÀïĞ´ KillTimer(7) ÊÇ±ÊÎó£¬»á°Ñ¡¸ÈÆÖĞĞÄĞı×ª¡¹µÄ¶¨Ê±Æ÷ÎóÉ±
 		R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
 		R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
 		Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
@@ -2436,33 +2612,34 @@ void CPage1Dlg::OnBnClickedButton19()
 
 	R1.PosTemp.clear();
 	R1.angles.clear();
-	R1.FindInitialState = Robot::State::ScanTurnFlag;
+	R1.FindAngleState = Robot::State::ScanTurnFlag;	// ¶ÀÁ¢ÓÚ¡¸³õÊ¼º¸µã¡¹µÄ FindInitialState
 	SetTimer(12, 200, nullptr);
 }
 
 void CPage1Dlg::FindAngle()
 {
 	UpdateData(TRUE);
-	switch (R1.FindInitialState)
+	// ¡¸³õÊ¼½Ç¶È¡¹×¨ÓÃ×´Ì¬»ú£ºÊ¹ÓÃ R1.FindAngleState£¬
+	// Óë¡¸³õÊ¼º¸µã¡¹µÄ R1.FindInitialState ÍêÈ«·Ö¿ª£¬Á½¸ö°´Å¥½»²æµã»÷²»»áÔÙ»¥ÏàÖØÖÃ½ø¶È¡£
+	switch (R1.FindAngleState)
 	{
 	case Robot::State::ScanTurnFlag:
 		R1.isSelfRotate = false;
 		R1.AngleOut = 0.0;
-		R1.FindInitialState = Robot::State::Scan;
+		R1.FindAngleState = Robot::State::Scan;
 		break;
 	case Robot::State::Scan:
-		if (RobotScan(-20.0))	// É¨Ãè½áÊøÇĞ»»×´Ì¬
-			R1.FindInitialState = Robot::State::Min;
+		if (RobotScan(-20.0))	// ¹Ì¶¨É¨ -20¡ã£¬É¨Íê½øÈëÄâºÏ
+			R1.FindAngleState = Robot::State::Min;
 		break;
 	case Robot::State::Min:
 		CalculateAngle(R1.PosTemp, R1.angles);
 		R1.isSelfRotate = false;
-		R1.FindInitialState = Robot::State::TurnNormal;
+		R1.FindAngleState = Robot::State::TurnNormal;
 		break;
 	case Robot::State::TurnNormal:
 		if (SelfRotate(R1.SetAngle))
-			KillTimer(12);
-		//R1.FindInitialState = Robot::State::HoriMovePrevFlag;
+			KillTimer(12);	// ×ª½Çµ½Î»¼´½áÊø£¬±¾Á÷³Ì²»×öÆ½ÒÆ
 		break;
 	default:
 		KillTimer(12);
@@ -2533,4 +2710,52 @@ void CPage1Dlg::OnSize(UINT nType, int cx, int cy)
 	//CDialogEx::OnSize(nType, cx, cy);
 
 
+}
+
+
+void CPage1Dlg::OnEnChangeEdit4()
+{
+	// TODO:  Èç¹û¸Ã¿Ø¼şÊÇ RICHEDIT ¿Ø¼ş£¬Ëü½«²»
+	// ·¢ËÍ´ËÍ¨Öª£¬³ı·ÇÖØĞ´ CDialogEx::OnInitDialog()
+	// º¯Êı²¢µ÷ÓÃ CRichEditCtrl().SetEventMask()£¬
+	// Í¬Ê±½« ENM_CHANGE ±êÖ¾¡°»ò¡±ÔËËãµ½ÑÚÂëÖĞ¡£
+
+	// TODO:  ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
+}
+
+
+void CPage1Dlg::OnEnChangeEdit3()
+{
+	// TODO:  Èç¹û¸Ã¿Ø¼şÊÇ RICHEDIT ¿Ø¼ş£¬Ëü½«²»
+	// ·¢ËÍ´ËÍ¨Öª£¬³ı·ÇÖØĞ´ CDialogEx::OnInitDialog()
+	// º¯Êı²¢µ÷ÓÃ CRichEditCtrl().SetEventMask()£¬
+	// Í¬Ê±½« ENM_CHANGE ±êÖ¾¡°»ò¡±ÔËËãµ½ÑÚÂëÖĞ¡£
+
+	// TODO:  ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
+}
+
+
+void CPage1Dlg::OnEnChangeEdit9()
+{
+	// TODO:  Èç¹û¸Ã¿Ø¼şÊÇ RICHEDIT ¿Ø¼ş£¬Ëü½«²»
+	// ·¢ËÍ´ËÍ¨Öª£¬³ı·ÇÖØĞ´ CDialogEx::OnInitDialog()
+	// º¯Êı²¢µ÷ÓÃ CRichEditCtrl().SetEventMask()£¬
+	// Í¬Ê±½« ENM_CHANGE ±êÖ¾¡°»ò¡±ÔËËãµ½ÑÚÂëÖĞ¡£
+
+	// TODO:  ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
+}
+
+// ÊúÖ±²âÊÔ£ºµ¯³ö£¨ÒÑµ¯³öÔòÇ°ÖÃ£©Ò»¸ö·ÇÄ£Ì¬´°¿Ú£¬ÊµÊ±ÏÔÊ¾ R1.VertOut
+// ÓÃ·ÇÄ£Ì¬¶ø²»ÊÇ DoModal£ºÄ£Ì¬´°¿Ú»á½ûÓÃ¸¸´°¿Ú£¬ÊúÖ±ÔË¶¯ÓÉ¸¸´°¿ÚµÄ¶¨Ê±Æ÷ 2 ÍÆ½ø£¬
+// ²»Ï£Íû¹Û²ì´°¿ÚÓ°ÏìÕıÔÚÅÜµÄÁ÷³Ì
+void CPage1Dlg::OnBnClickedButtonVertTest()
+{
+	if (m_vertTestDlg.GetSafeHwnd() == NULL) {// »¹Ã»´´½¨¹ı£¬ÏÈ´´½¨
+		if (!m_vertTestDlg.Create(IDD_VERT_TEST, this)) {
+			AfxMessageBox(_T("´´½¨ÊúÖ±²âÊÔ´°¿ÚÊ§°Ü"));
+			return;
+		}
+	}
+	m_vertTestDlg.ShowWindow(SW_SHOW);
+	m_vertTestDlg.SetForegroundWindow();
 }

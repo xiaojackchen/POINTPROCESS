@@ -1,0 +1,88 @@
+Time	Angle(deg)	Hori(mm)	Verti(mm)	point(x,y)	QueryCounter	H_Speed	V_Speed	L_Speed	R_Speed
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+-----------------------
+0	0
+0	0
+0	0
+0	0
+0	0
+0	0
+0	0
+0	0
+0	0
+0	0
+Time	Angle(deg)	Hori(mm)	Verti(mm)	point(x,y)	QueryCounter	H_Speed	V_Speed	L_Speed	R_Speed
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+-----------------------
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+0	-nan(ind)
+Time	Angle(deg)	Hori(mm)	Verti(mm)	point(x,y)	QueryCounter	H_Speed	V_Speed	L_Speed	R_Speed
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+-----------------------
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+Time	Angle(deg)	Hori(mm)	Verti(mm)	point(x,y)	QueryCounter	H_Speed	V_Speed	L_Speed	R_Speed
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+-----------------------
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf
+0	inf

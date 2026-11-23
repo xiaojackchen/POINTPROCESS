@@ -1,6 +1,7 @@
 #pragma once
 // CPage1Dlg 对话框
 #include "Page2Dlg.h"
+#include "VertTestDlg.h"
 #include "afxwin.h"
 
 #include <fstream>
@@ -31,6 +32,7 @@ public:
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);    // DDX/DDV 支持
 	CPage2Dlg m_page2;
+	CVertTestDlg m_vertTestDlg;	// 「竖直测试」非模态弹窗（实时显示 R1.VertOut）
 	DECLARE_MESSAGE_MAP()
 public:
 	afx_msg void OnBnClickedButton1();
@@ -49,6 +51,7 @@ public:
 
 	// 电机运行时间
 	int m_motorT;
+	BOOL m_bLimitTest;		// 限位测试模式复选框（IDC_CHECK_LIMIT_TEST）状态
 	afx_msg void OnBnClickedButton8();
 private:
 	LARGE_INTEGER m_frequency;   // 计时器频率
@@ -73,6 +76,9 @@ private:
 	void CalibrateHori();
 	void CalibrateVerti();
 	int Scan(bool dir);
+	void LimitTestTick();			// 限位测试模式：定时读取限位开关并刷新状态
+	unsigned char m_lastLimitMask;	// 上次已提示过的限位触发掩码，bit0..4 = 后/中/前/上/下
+	double m_vTopVertOut;			// 竖直段顶到上限位时的 VertOut，作为向下回缩 35mm 的基准
 
 	LARGE_INTEGER m_lastTime7;   // 机器人旋转时定时器的上次触发时间
 	double m_speed;
@@ -105,4 +111,9 @@ public:
 	afx_msg void OnEnChangeEdit7();
 	afx_msg void OnStnClickedStatic1();
 	afx_msg void OnSize(UINT nType, int cx, int cy);  // 调整图片控件大小并居中
+	afx_msg void OnEnChangeEdit4();
+	afx_msg void OnEnChangeEdit3();
+	afx_msg void OnEnChangeEdit9();
+	afx_msg void OnBnClickedCheckLimitTest();	// 限位测试模式勾选/取消
+	afx_msg void OnBnClickedButtonVertTest();	// 竖直测试：弹出实时显示 R1.VertOut 的窗口
 };

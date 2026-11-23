@@ -49,8 +49,8 @@ void Robot::Init() {
 
 	TargetAngleOut = 0.0;
 	AngleOut = 0.0;
-	TargetVertOutInitial = 35.0;  // 目标位置初始为0
-	TargetHoriOutInitial = 30.0; // 目标位置初始为30mm
+	TargetVertOutInitial = 20.0;  // 竖直滑块从下位限位回缩的目标距离 35mm
+	TargetHoriOutInitial = 30.0; // 水平滑块从后限位伸出的目标距离 30mm
 	SetAngle = 0.0;
 	SetHoriDis = 0.0;
 	SetVertiDis = 0.0;
@@ -58,7 +58,8 @@ void Robot::Init() {
 	isHoriMove = false;
 	isVertiMove = false;
 	isSelfRotate = false;
-	FindInitialState = Scan;	// 将FindInitialState枚举变量赋值为Scan
+	FindInitialState = ScanTurnFlag;	// 未点按钮前停在初始态，避免误进 Scan 分支
+	FindAngleState = ScanTurnFlag;		// 「初始角度」独立状态机，与上面互不影响
 	HoriMoveCpFlag = false;
 	VertiMoveCpFlag = false;
 	califlag = 0;
@@ -167,14 +168,13 @@ bool Robot::updata_hori_status() {
 
 // 更新垂直滑块运动状态
 bool Robot::updata_verti_status() {
-	VertOut += -(LinearV[Vert] * t);
+	VertOut += (LinearV[Vert] * t);
 	//char dat[100];
 	//unsigned int num;
 	//num = snprintf(dat, sizeof(dat), "H: %.2f, TH: %.2f,V: %.2f,Time:%.2f\n"
 	//	, HoriOut, TargetHoriOut, LinearV[Hori],t);
 	//CtrlLogWrite(dat,num);
-	if (VertOut>0 &&//判断第二次回缩
-		(VertOut > TargetVertOutInitial || std::abs(VertOut - TargetVertOutInitial) < 0.05)) {//达到目标伸长距离
+	if (VertOut>0 &&std::abs(VertOut - TargetVertOutInitial) < 0.05) {//达到目标伸长距离
 		return true;
 	}
 	return false;
