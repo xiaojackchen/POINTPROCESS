@@ -47,6 +47,7 @@ static std::string g_videoFilePath;  // 已加载的视频文件路径
 
 static cv::Mat g_lastVideoFrame;      // 最近一次读到的视频帧（急停后供直线方程显示使用）
 static bool g_useFrozenFrame = false; // true 表示使用急停瞬间缓存的那一帧
+
 // 水平/竖直按钮的交点记录状态
 static std::ofstream g_intersectionLog;
 static int g_intersectionRecordAxis = 0;  // 0: 未记录，1: 水平，2: 竖直

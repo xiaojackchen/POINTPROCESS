@@ -158,7 +158,9 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
     // 8.Ï¸»¯¹Ç¼Ü
     img_thinning zhangSuen;
     zhangSuen.zhangSuenThinning(data.binary, data.skeleton);
+	//cv::imshow("ZS", data.skeleton);
     data.global_skeleton = cv::Mat::zeros(data.inputcolor.size(), CV_8UC1);
+	
     // Guard: only paste when a valid in-frame ROI exists; otherwise global_skeleton
     // stays all-zero and downstream detection degrades to the Hough fallback.
     if (!data.roi_region.empty()) {
@@ -169,6 +171,9 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
             data.skeleton.copyTo(data.global_skeleton(r));
         }
     }
+	if (!data.roi_region.empty()) {
+		//cv::imshow("gloabl", data.global_skeleton);
+	}
 }
 
 void ImgProcess::copySmallImg(cv::Mat& src, cv::Mat& dst, int x, int y) {};

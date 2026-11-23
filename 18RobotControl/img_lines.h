@@ -56,10 +56,10 @@ public:
 
     // 寻找接近90°和-65°的直线
     bool findTargetLines(vector<Vec4i>& long_lines, double angle, Vec4i& line);
-    /* 寻找角度接近 angle 的直线，按“到图像原点的距离”降序输出，返回实际输出的条数：
-       outLines[0] = 距离最大的直线（最远），outLines[1] = 距离最小的直线（最近）；
-       count == 2 且候选多于 2 条时，直接取最远和最近两条；
-       角度筛选前先按长度降序排序，长直线优先。 */
+    /* 寻找角度接近 angle 的直线，先按“到图像原点的距离”的平均值分成两组
+       （大于平均值 = 远组，小于等于平均值 = 近组），再在每组中取最长的一条输出：
+       outLines[0] = 远组中最长的直线，outLines[1] = 近组中最长的直线；
+       某一组为空时少输出一条，返回值是实际输出的条数（不超过 count）。 */
     int findTargetLinesByAngle(vector<Vec4i>& long_lines, double angle, vector<Vec4i>& outLines, int count = 2);
 
     // 新增：计算点到直线方程的距离

@@ -1,5 +1,6 @@
 #include "task.h"
 #include <opencv2/opencv.hpp>
+#include <cmath>
 #include <iostream>
 #include "particlefilter.h"
 #include "KalmanFilter.h"
@@ -18,9 +19,10 @@ void ImgTask::Reset()
 
 // 从当前 long_lines 中寻找直线并分别计算交点（新规则）：
 //   两条近垂直线都在 87 度左右、角度相近，无法靠角度区分，
-//   改由 findTargetLinesByAngle 按"到图像原点的距离"排序后直接输出：
-//     nearVertical[0] = 距离大的直线 -> 与  75 度直线求交点（intersection）
-//     nearVertical[1] = 距离小的直线 -> 与 -75 度直线求交点（intersection2）
+//   改由 findTargetLinesByAngle 用“到图像原点距离的平均值”把它们分成远/近两组，
+//   每组各取最长的一条输出：
+//     nearVertical[0] = 远组（距离大于平均值）中最长的直线 -> 与  75 度直线求交点（intersection）
+//     nearVertical[1] = 近组（距离小于等于平均值）中最长的直线 -> 与 -75 度直线求交点（intersection2）
 //   这里不再重复计算和比较距离。
 bool ImgTask::findHoughIntersections(ImgData& data)
 {
@@ -32,7 +34,7 @@ bool ImgTask::findHoughIntersections(ImgData& data)
     data.vertical_line2 = Vec4i();
     data.incline_line2 = Vec4i();
 
-    // 1. 找两条 87 度左右的近垂直线：函数内部已按到原点距离排好，[0] 最远，[1] 最近
+    // 1. 找两条 87 度左右的近垂直线：函数内部已按平均距离分好组，[0] 远组、[1] 近组（均为组内最长）
     vector<Vec4i> nearVertical;
     lines.findTargetLinesByAngle(data.long_lines, 87.0, nearVertical, 2);
 
@@ -166,6 +168,22 @@ bool ImgTask::HoughRedetect(ImgData& data)
     return ok;
 }
 
+// 拟合直线 (vx, vy, x0, y0) 的方向角（度，-90~90，近垂直约 ±90）。
+// 零向量表示这次没拟合出结果（骨架点不足），返回 false。
+static bool fitLineAngleDeg(const Vec4f& line, double& deg)
+{
+    // 用 .val[] 而不是 operator[]：Vec 只提供了非 const 的 operator[]，const 引用取不到
+    const double vx = line.val[0], vy = line.val[1];
+    const double len = std::sqrt(vx * vx + vy * vy);
+    if (len < 1e-6) {
+        return false;
+    }
+    deg = std::atan2(vy, vx) * 180.0 / CV_PI;
+    if (deg > 90.0)  deg -= 180.0;
+    if (deg < -90.0) deg += 180.0;
+    return true;
+}
+
 // 后续帧：按上一帧两个交点算出的 ROI 做局部预处理，再对两个交点分别做 RANSAC 精修
 // 精修失败的那个点保留 Hough 结果，交给 InterPointUpdate 决定是否回退
 void ImgTask::roiProcess(ImgData& data)
@@ -203,7 +221,7 @@ void ImgTask::roiProcess(ImgData& data)
         // 已锁定：只处理 ROI 条带
         cout << "roi" << data.roi_region.back() << endl;
         data.input_roicolor = data.inputcolor(data.roi_region.back());
-        process.roipreprocessImage(data);
+        process.roipreprocessImage(data);//预处理
         lines.detectLongLines(data.global_skeleton, data.inputcolor, data.long_lines, 10, 10, 50);
     }
     else {
@@ -217,6 +235,21 @@ void ImgTask::roiProcess(ImgData& data)
     findHoughIntersections(data);   // 先拿到本帧两个 Hough 交点，精修失败时就沿用它
     fillFinalLinesFromHough(data);  // 先按 Hough 填, 精修成功的点下面再覆盖
 
+    // 精修框偏移量（相对交点 P1 / P2，单位像素）：两个点分开设计，各自独立可调。
+    //   上区域：y 向上 up_y0 ~ up_y1，x 方向 up_x0 ~ up_x1
+    //   下区域：y 向下 lo_y0 ~ lo_y1，x 方向 lo_x0 ~ lo_x1
+    // 每组都必须满足起始 < 结束（createRoiMasks 内部会校验，反了就当失败）。
+    struct RefineBoxOffset {
+        int up_x0, up_x1, up_y0, up_y1;
+        int lo_x0, lo_x1, lo_y0, lo_y1;
+    };
+    static const RefineBoxOffset kRefineOffset[2] = {
+        // P1：下区域偏交点右侧（cx+5 ~ cx+25）
+        { -10,  10, -150,  -5,    5,  25,   5, 150 },
+        // P2：上区域左侧多留 10px，下区域偏交点左侧（cx-25 ~ cx）
+        { -20,  10, -150,  -5,  -25,  0,   5, 150 },
+    };
+
     Point2d* targets[2] = { &data.intersection, &data.intersection2 };
     for (int k = 0; k < 2; ++k) {
         const Point2d center = centers[k];
@@ -227,19 +260,41 @@ void ImgTask::roiProcess(ImgData& data)
         const int cx = (int)cvRound(center.x);
         const int cy = (int)cvRound(center.y);
 
+        // 精修框边界：按交点编号取各自的偏移表（第 1、第 2 个点分开设计，
+        // 传进 createRoiMasks 的与存进 data 供画面叠加的是同一组值）
+        const RefineBoxOffset& off = kRefineOffset[(k == 0) ? 0 : 1];
+        const int up_x0 = cx + off.up_x0, up_x1 = cx + off.up_x1;
+        const int up_y0 = cy + off.up_y0, up_y1 = cy + off.up_y1;
+        const int lo_x0 = cx + off.lo_x0, lo_x1 = cx + off.lo_x1;
+        const int lo_y0 = cy + off.lo_y0, lo_y1 = cy + off.lo_y1;
+
         const bool masks_ok = roi.createRoiMasks(data.inputcolor, data.global_skeleton,
-                           cy - 150, cy - 5,      // 上区域 y 范围
-                           cy + 5, cy + 150,      // 下区域 y 范围
-                           cx - 10, cx + 10,      // 上区域 x 范围
-                           cx + 5, cx + 25,       // 下区域 x 范围
+                           up_y0, up_y1,      // 上区域 y 范围
+                           lo_y0, lo_y1,      // 下区域 y 范围
+                           up_x0, up_x1,      // 上区域 x 范围
+                           lo_x0, lo_x1,      // 下区域 x 范围
                            data.upper_mask, data.lower_mask,
                            data.upper_roi, data.lower_roi);
         if (!masks_ok) {
             cout << "第" << (k + 1) << "个交点: ROI 掩膜创建失败, 沿用 Hough 结果" << endl;
             continue;
         }
+
         lines.RANSAC_fitLine(data.upper_roi, data.upper_line);
         lines.RANSAC_fitLine(data.lower_roi, data.lower_line);
+
+        // 拟合结果可信度检查：上区域取的是近垂直线（应 >70 度），下区域取的是斜线（应 >30 度），
+        // 而且两者角度必须拉得开。零向量（骨架点不足）或角度异常，说明框里没有目标焊缝，
+        // 这时直接沿用 Hough 结果，比拿一个错斜率去硬算交点安全。
+        double up_deg = 0.0, lo_deg = 0.0;
+        const bool fit_angled = fitLineAngleDeg(data.upper_line, up_deg) &&
+                                fitLineAngleDeg(data.lower_line, lo_deg);
+        if (!fit_angled || std::fabs(up_deg) < 70.0 || std::fabs(lo_deg) < 30.0 ||
+            std::fabs(std::fabs(up_deg) - std::fabs(lo_deg)) < 5.0) {
+            cout << "第" << (k + 1) << "个交点: 拟合结果不可信 (上 " << up_deg
+                 << " 度, 下 " << lo_deg << " 度), 沿用 Hough 结果" << endl;
+            continue;
+        }
 
         Point2d refined;
         LineEquation eq_upper, eq_lower;
@@ -259,7 +314,8 @@ void ImgTask::roiProcess(ImgData& data)
         else {
             setFinalLines(data.final_lines2, data.upper_line, data.lower_line);
         }
-        cout << "第" << (k + 1) << "个交点: 精修 (" << refined.x << ", " << refined.y << ")" << endl;
+        cout << "第" << (k + 1) << "个交点: 精修 (" << refined.x << ", " << refined.y
+             << "), 上 " << up_deg << " 度 / 下 " << lo_deg << " 度" << endl;
     }
 }
 

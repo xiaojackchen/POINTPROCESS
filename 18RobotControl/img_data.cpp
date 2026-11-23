@@ -13,11 +13,11 @@ void ImgData::clear(){
 			// 已锁定：roi_region 保持不动
 		}
 		else if (current_interPoint.size() >= 2) {
-			double left = current_interPoint.front().x - 100.0;
-			double right = current_interPoint.front().x + 100.0;
+			double left = current_interPoint.front().x - 160.0;
+			double right = current_interPoint.front().x + 160.0;
 			for (size_t i = 1; i < current_interPoint.size(); ++i) {
-				left = std::min(left, current_interPoint[i].x - 100.0);
-				right = std::max(right, current_interPoint[i].x + 100.0);
+				left = std::min(left, current_interPoint[i].x - 160.0);
+				right = std::max(right, current_interPoint[i].x + 160.0);
 			}
 
 			int roi_left = std::max(0, (int)std::floor(left));
