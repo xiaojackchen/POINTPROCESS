@@ -245,7 +245,7 @@ void ImgTask::roiProcess(ImgData& data)
     };
     static const RefineBoxOffset kRefineOffset[2] = {
         // P1：下区域偏交点右侧（cx+5 ~ cx+25）
-        { -10,  10, -150,  -5,    5,  25,   5, 150 },
+        { -10,  10, -150,  -5,    0,  25,   5, 150 },
         // P2：上区域左侧多留 10px，下区域偏交点左侧（cx-25 ~ cx）
         { -20,  10, -150,  -5,  -25,  0,   5, 150 },
     };
@@ -337,7 +337,7 @@ void ImgTask::InterPointUpdate(ImgData& data)
             cout << "第" << (k + 1) << "个交点: 越界或未检出" << endl;
             need_hough = true;
         }
-        else if (isPointValid(last[k], data.inputcolor) && norm(pts[k] - last[k]) > 20.0) {
+        else if (isPointValid(last[k], data.inputcolor) && norm(pts[k] - last[k]) > 10.0) {
             cout << "第" << (k + 1) << "个交点跳变过大: " << norm(pts[k] - last[k]) << endl;
             need_hough = true;
         }

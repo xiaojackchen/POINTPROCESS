@@ -101,7 +101,9 @@ bool img_lines::findTargetLines(vector<Vec4i>& long_lines, double angle, Vec4i& 
 }
 
 // 在 long_lines 中寻找角度接近 angle 的直线，按"到图像原点的距离"分组后各组取最长，返回实际输出的条数
-//   1) 角度筛选：只保留角度落在 angle±5 度内的直线，并算出每条直线到图像原点 (0,0) 的距离；
+//   1) 角度筛选：只保留**角度绝对值**落在 |angle|±5 度内的直线，并算出每条直线到图像原点 (0,0) 的距离；
+//      Hough 线段的两个端点谁在前是随机的，同一条 87 度竖线可能被算成 +87 或 -87 度，
+//      只比带符号的值会漏掉一半候选，所以这里统一按绝对值比较。
 //   2) 分组：以所有候选直线距离的**平均值**为界，
 //        距离 >  平均值 的为"远"组（画面外侧的那条边），
 //        距离 <= 平均值 的为"近"组（靠近原点的那条边）；
@@ -123,8 +125,12 @@ int img_lines::findTargetLinesByAngle(vector<Vec4i>& long_lines, double angle, v
         });
 
     // 2. 收集角度符合的直线，同时计算每条直线到图像原点 (0,0) 的距离
-    const double angle_min = angle - 5.0;
-    const double angle_max = angle + 5.0;
+    //    阈值取目标角的绝对值，比较的也是候选角的绝对值（±87 度视为同一条 87 度线）
+    double angle_min = fabs(angle) - 5.0;
+    double angle_max = fabs(angle) + 5.0;
+    if (angle_min < 0.0) {
+        angle_min = 0.0;   // 0 度附近时下限不该是负数
+    }
     Point origin(0, 0);
 
     struct Candidate {
@@ -137,7 +143,8 @@ int img_lines::findTargetLinesByAngle(vector<Vec4i>& long_lines, double angle, v
     for (size_t i = 0; i < long_lines.size(); ++i) {
         LineEquation eq = getLineEquation(long_lines[i]);
         double line_angle = eq.is_vertical ? 90.0 : atan(eq.a) * 180.0 / CV_PI;
-        if (line_angle < angle_min || line_angle > angle_max) {
+        const double line_abs_angle = fabs(line_angle);   // 按绝对值筛选，正负方向都算
+        if (line_abs_angle < angle_min || line_abs_angle > angle_max) {
             continue;
         }
         Candidate c;
@@ -145,12 +152,12 @@ int img_lines::findTargetLinesByAngle(vector<Vec4i>& long_lines, double angle, v
         c.dist = pointToLineDistance(origin, eq);
         c.len  = norm(Point(c.line[0], c.line[1]) - Point(c.line[2], c.line[3]));
         candidates.push_back(c);
-        cout << "候选直线: " << line_angle << " 度, 到原点距离 " << c.dist
-             << ", 长度 " << c.len << endl;
+        cout << "候选直线: " << line_angle << " 度 (|角度| " << line_abs_angle
+             << " 度), 到原点距离 " << c.dist << ", 长度 " << c.len << endl;
     }
 
     if (candidates.empty()) {
-        cout << "没有角度在 " << angle_min << "~" << angle_max << " 度范围内的直线" << endl;
+        cout << "没有 |角度| 在 " << angle_min << "~" << angle_max << " 度范围内的直线" << endl;
         return 0;
     }
 
