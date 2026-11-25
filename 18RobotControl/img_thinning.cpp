@@ -6,12 +6,14 @@ img_thinning::img_thinning(){}
 img_thinning::~img_thinning(){}
 
 void img_thinning::zhangSuenThinning(cv::Mat& src, cv::Mat& dst) {
-    // 1. 预分配内存避免重复创建
-    static cv::Mat prev, marker, diff;
-    if (prev.empty() || prev.size() != src.size()) {
-        prev = cv::Mat::zeros(src.size(), CV_8UC1);
-        marker = cv::Mat::zeros(src.size(), CV_8UC1);
-    }
+    // 1. 缓冲改为本次调用内的局部对象
+    // 原来用 static thread_local 缓存：这类对象在线程退出时才析构，
+    // 若正好赶上进程收尾，释放 cv::Mat 会触发 debug_heap 非法 free 断言。
+    // 改成局部对象（每帧几个 640x480 的 Mat，代价可忽略），行为也更干净：
+    // prev 从全 0 起算，不会带入上一次调用的残留结果。
+    cv::Mat prev = cv::Mat::zeros(src.size(), CV_8UC1);
+    cv::Mat marker = cv::Mat::zeros(src.size(), CV_8UC1);
+    cv::Mat diff;
     
     // 2. 直接使用输入图像避免克隆开销
     cv::Mat thinned;

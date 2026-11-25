@@ -1,7 +1,7 @@
 #include "img_process.h"
 
 // 图像处理测试开关的定义
-bool g_showImageDebug = false;
+thread_local bool g_showImageDebug = false;
 using namespace cv;
 using namespace std;
 

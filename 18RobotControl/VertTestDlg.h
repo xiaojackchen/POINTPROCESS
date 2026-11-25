@@ -4,7 +4,8 @@
 
 // CVertTestDlg 对话框：实时显示 R1.VertOut（竖直滑块当前伸长量）
 // 这是一个非模态窗口，只读取 R1 的数据用于观察，不参与任何运动控制；
-// 定时器编号 1 属于本对话框自己的窗口，与 CPage1Dlg 的 1~15 号定时器互不影响。
+// 定时器使用本对话框专用的 TIMER_REFRESH(0x101)：Win32 定时器按窗口隔离，
+// 与 CPage1Dlg 的 1~15 号本不冲突，但单独编号可避免调试时与主面板定时器 1 混淆。
 
 class CVertTestDlg : public CDialogEx
 {
@@ -21,6 +22,10 @@ protected:
 	virtual BOOL OnInitDialog();
 	virtual void OnOK();// 非模态窗口：确定键直接销毁窗口
 	virtual void OnCancel();// 非模态窗口：取消/关闭键直接销毁窗口
+	virtual void OnDestroy();
+
+	// 本对话框专用的刷新定时器编号，刻意避开 CPage1Dlg 使用的 1~15
+	enum { TIMER_REFRESH = 0x101 };
 
 	DECLARE_MESSAGE_MAP()
 public:

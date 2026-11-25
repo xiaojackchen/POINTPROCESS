@@ -27,6 +27,7 @@ void CVertTestDlg::DoDataExchange(CDataExchange* pDX)
 
 BEGIN_MESSAGE_MAP(CVertTestDlg, CDialogEx)
 	ON_WM_TIMER()
+	ON_WM_DESTROY()
 END_MESSAGE_MAP()
 
 BOOL CVertTestDlg::OnInitDialog()
@@ -34,7 +35,8 @@ BOOL CVertTestDlg::OnInitDialog()
 	CDialogEx::OnInitDialog();
 
 	Refresh();// 先显示一次，避免刚弹出时还是模板里的占位文字
-	SetTimer(1, 100, nullptr);// 100ms 刷新一次，读取的是 CPage1Dlg 定时器2 推进的同一个 VertOut
+	KillTimer(TIMER_REFRESH);	// 防止窗口重建时重复挂载同一编号的定时器
+	SetTimer(TIMER_REFRESH, 100, nullptr);// 100ms 刷新一次（10Hz），读取的是 CPage1Dlg 推进的同一个 VertOut
 	return TRUE;
 }
 
@@ -54,11 +56,18 @@ void CVertTestDlg::Refresh()
 
 void CVertTestDlg::OnTimer(UINT_PTR nIDEvent)
 {
-	if (nIDEvent == 1) {
+	if (nIDEvent == TIMER_REFRESH) {
 		Refresh();
 		return;
 	}
 	CDialogEx::OnTimer(nIDEvent);
+}
+
+// 窗口销毁时显式释放刷新定时器，避免残留定时器在窗口失效后继续投递 WM_TIMER
+void CVertTestDlg::OnDestroy()
+{
+	KillTimer(TIMER_REFRESH);
+	CDialogEx::OnDestroy();
 }
 
 // 非模态窗口必须自己销毁：CDialogEx::OnOK/OnCancel 走的是 EndDialog，对非模态窗口无效

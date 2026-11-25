@@ -5,6 +5,8 @@
 #include "stdafx.h"
 #include "18RobotControl.h"
 #include "18RobotControlDlg.h"
+#include <crtdbg.h>
+#include <stdlib.h>
 
 #ifdef _DEBUG
 #define new DEBUG_NEW
@@ -50,6 +52,17 @@ BOOL CMy18RobotControlApp::InitInstance()
 	InitCommonControlsEx(&InitCtrls);
 
 	CWinApp::InitInstance();
+
+#ifdef _DEBUG
+	// 可选调试开关：设置环境变量 ROBOT_HEAP_CHECK=1（VS 里在 项目属性→调试→环境 中配置），
+	// CRT 会在每次 new/delete 时校验整个堆，哪里越界写就立刻在“出错的那一次”断下。
+	// 非常慢，只在排查堆断言时打开。
+	if (getenv("ROBOT_HEAP_CHECK") != NULL)
+	{
+		int dbgFlag = _CrtSetDbgFlag(_CRTDBG_REPORT_FLAG);
+		_CrtSetDbgFlag(dbgFlag | _CRTDBG_ALLOC_MEM_DF | _CRTDBG_CHECK_ALWAYS_DF);
+	}
+#endif
 
 
 	AfxEnableControlContainer();

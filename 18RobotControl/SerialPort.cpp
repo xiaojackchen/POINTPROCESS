@@ -49,6 +49,8 @@ char process_data(const char *data, unsigned short *arr1,
 		if (*endptr != '\0') {
 			return -2; // 非法字符
 		}
+		if (count >= (int)(sizeof(nums) / sizeof(nums[0])))
+			break;	// 报文异常长时别把栈写穿（越界写会拖到后面某次 free 才崩）
 		nums[count++] = (int)num;
 		token = strtok_s(NULL, ",", &context);
 	}

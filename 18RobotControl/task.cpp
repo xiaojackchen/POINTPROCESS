@@ -455,8 +455,9 @@ vector<Point2d> ImgTask::getIntersectionKF(ImgData& data, Mat input, Point2d def
     roiProcess(data);
 
     // 两个点各用一个滤波器，避免两个点的状态互相污染
-    static KalmanFilter1D kf1(0, 0, 0.8, 0.1, 0.5);
-    static KalmanFilter1D kf2(0, 0, 0.8, 0.1, 0.5);
+    // thread_local：滤波器是有状态的，按线程各留一套，避免跨线程共用
+    static thread_local KalmanFilter1D kf1(0, 0, 0.8, 0.1, 0.5);
+    static thread_local KalmanFilter1D kf2(0, 0, 0.8, 0.1, 0.5);
     if (isPointValid(data.intersection, data.inputcolor)) {
         kf1.KalmanFilter1D_2(data.intersection);     // 原地滤波
     }

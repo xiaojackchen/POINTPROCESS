@@ -19,6 +19,9 @@
 #include <iomanip>
 //#include <sstream>
 #include <filesystem>
+#include <atomic>
+#include <thread>
+#include <mutex>
 
 #include "camera.h"
 #include "math_utils.h"
@@ -37,7 +40,8 @@ ImgData framedata;
 ImgData framedata1;
 ImgTask task;
 
-// ÊÓÆµÎÄ¼ş²¥·Å×´Ì¬¡£µ¥¶ÀÊ¹ÓÃÒ»Ì× ImgData/ImgTask£¬±ÜÃâÓ°ÏìÉãÏñÍ·ÊµÊ±´¦ÀíÊ¹ÓÃµÄ framedata/task¡£
+// ÊµÊ±Ô¤ÀÀ / ÊÓÆµ²¥·Å¹²ÓÃµÄÊ¶±ğ×´Ì¬¡£ÕâÁ½¸ö¶ÔÏóÖ»¹éÍ¼Ïñ´¦ÀíÏß³ÌËùÓĞ£¨¼ûÏÂÃæµÄ¹¤×÷Ïß³Ì¶Î
+// ProcThreadProc£©£¬UI Ïß³Ì²»ÒªÔÙÖ±½Ó¶ÁĞ´£»ËüÃÇÓë×¥ÅÄ¡¢±ê¶¨ÓÃµÄ framedata / task Ïà»¥¶ÀÁ¢¡£
 static ImgTask g_videoTask;
 static ImgData g_videoData;
 static int g_captureFailCount = 0;
@@ -48,12 +52,337 @@ static std::string g_videoFilePath;  // ÒÑ¼ÓÔØµÄÊÓÆµÎÄ¼şÂ·¾¶
 static cv::Mat g_lastVideoFrame;      // ×î½üÒ»´Î¶Áµ½µÄÊÓÆµÖ¡£¨¼±Í£ºó¹©Ö±Ïß·½³ÌÏÔÊ¾Ê¹ÓÃ£©
 static bool g_useFrozenFrame = false; // true ±íÊ¾Ê¹ÓÃ¼±Í£Ë²¼ä»º´æµÄÄÇÒ»Ö¡
 
+// ============================================================================
+// ÉãÏñÍ·²É¼¯Ïß³ÌÓë¹²ÏíÖ¡£¨·½°¸A£©
+// Ô­Ôò£ºcap Ö»ÔÊĞí²É¼¯Ïß³Ì·ÃÎÊ£¬ËüÊÇÎ¨Ò»µÄÏû·ÑÕß£»
+//       MFC ÏÔÊ¾¡¢É¨Ãè¡¢±ê¶¨Ò»ÂÉ¶Á g_latestFrame µÄ¸±±¾£¬²»ÔÙ»¥ÏàÕùÇÀÉãÏñÍ·¶ÓÁĞ¡£
+// ============================================================================
+static std::mutex              g_capLock;			// ±£»¤ cap ¶ÔÏó£¨open/read/release£©
+static std::mutex              g_frameLock;			// ±£»¤ g_latestFrame / g_frameSeq
+static cv::Mat                 g_latestFrame;		// ×îĞÂÒ»Ö¡£¬Ğ´ÕßÖ»ÓĞ²É¼¯Ïß³Ì
+static std::atomic<long long>  g_frameSeq(0);		// Ö¡ĞòºÅ£ºÃ¿À´Ò»Ö¡ĞÂ»­Ãæ +1
+static std::atomic<bool>       g_captureRunning(false);
+static std::thread             g_captureThread;
+static const DWORD             g_seqMinIntervalMs = 30;	// seq ¼ÆÊı×îĞ¡¼ä¸ô£¬¶µµ×·ÀĞéÔö
+static std::atomic<bool>       g_captureOpenTried(false);	// ²É¼¯Ïß³ÌÊÇ·ñ³¢ÊÔ¹ı cap.open
+static std::atomic<bool>       g_captureOpenOk(false);		// cap.open ÊÇ·ñ³É¹¦£¨Ê§°ÜÒ»°ãÊÇÏà»ú±»Õ¼ÓÃ£©
+static int                     g_caliWaitRetry = 0;			// ±ê¶¨µÈ´ı²É¼¯¾ÍĞ÷µÄÖØÊÔ¼ÆÊı
+
+// ²É¼¯Ïß³Ì£ºÈ«³ÌĞòÎ¨Ò»µ÷ÓÃ cap.read µÄµØ·½
+static void CaptureThreadProc()
+{
+	DWORD lastTick = 0;
+	while (g_captureRunning.load(std::memory_order_relaxed))
+	{
+		if (g_videoSourceFlag == 1)	// ÊÓÆµÎÄ¼şÄ£Ê½£¬²»Õ¼ÓÃÉãÏñÍ·
+		{
+			Sleep(20);
+			continue;
+		}
+
+		cv::Mat f;
+		bool ok = false;
+		{
+			std::lock_guard<std::mutex> lk(g_capLock);
+			if (!cap.isOpened())
+			{
+				g_captureOpenTried.store(true, std::memory_order_relaxed);
+				g_captureOpenOk.store(cap.open(0) != 0, std::memory_order_relaxed);
+			}
+			if (cap.isOpened())
+				ok = cap.read(f) && !f.empty();
+		}
+
+		if (ok)
+		{
+			const DWORD now = GetTickCount();
+			std::lock_guard<std::mutex> lk(g_frameLock);
+			g_latestFrame = f;							// Ç³¿½±´£¬´ú¼Û O(1)
+			if (now - lastTick >= g_seqMinIntervalMs)	// Ö»Í³¼ÆÕæÕıµÄĞÂ»­Ãæ
+			{
+				g_frameSeq.fetch_add(1, std::memory_order_release);
+				lastTick = now;
+			}
+		}
+		Sleep(1);
+	}
+}
+
+static void StartCaptureThread()
+{
+	if (g_captureRunning.exchange(true)) return;	// ÒÑÔÚÔËĞĞ
+	g_captureThread = std::thread(CaptureThreadProc);
+}
+
+static void StopCaptureThread()
+{
+	if (!g_captureRunning.exchange(false)) return;	// Î´ÔËĞĞ
+	if (g_captureThread.joinable())
+		g_captureThread.join();
+
+	// Ö÷¶¯ÊÍ·Å´ó¿é Mat ÓëÉãÏñÍ·¶ÔÏó£¬²»ÒªÁôµ½¾²Ì¬Îö¹¹½×¶Î¡£
+	// ½ø³ÌÊÕÎ²Ê± OpenCV/MFC µÄ¶Ñ×´Ì¬ÒÑ²»ÍêÕû£¬´ËÊ±ÔÙÊÍ·Å Mat »á±¨
+	// debug_heap.cpp µÄ __acrt_first_block == header£¨·Ç·¨ free£©¡£
+	{
+		std::lock_guard<std::mutex> lk(g_frameLock);
+		g_latestFrame.release();
+	}
+	{
+		std::lock_guard<std::mutex> lk(g_capLock);
+		if (cap.isOpened())
+			cap.release();
+	}
+}
+
+// È¡×îĞÂÒ»Ö¡µÄ¸±±¾£¨²»µÈ´ı£©£»²É¼¯Ïß³Ì»¹Ã»²ú³öÖ¡Ê±·µ»Ø false
+static bool GetLatestFrame(cv::Mat& out)
+{
+	std::lock_guard<std::mutex> lk(g_frameLock);
+	if (g_latestFrame.empty()) return false;
+	g_latestFrame.copyTo(out);
+	return true;
+}
+
+// µÈ´ı n ´ÎĞÂÖ¡ºóÈ¡×îĞÂÖ¡¸±±¾£¬µÈ¼ÛÓÚÔ­À´µÄ¡°Á¬Ğø cap.grab() n ´ÎÔÙ retrieve Ò»´Î¡±
+// ´ø³¬Ê±£º²É¼¯Òì³£Ê±Á¢¼´·µ»Ø false£¬±ÜÃâÔ­À´ i-- ÎŞÉÏÏŞËÀÑ­»·Õ¼Âú UI Ïß³Ìµ¼ÖÂÎŞ·¨Í£³µ
+static bool WaitFreshFrame(cv::Mat& out, int n, int timeoutMs = 3000)
+{
+	if (n < 1) n = 1;
+	const long long start = g_frameSeq.load(std::memory_order_acquire);
+	const DWORD t0 = GetTickCount();
+	while (g_frameSeq.load(std::memory_order_acquire) - start < n)
+	{
+		if (GetTickCount() - t0 > (DWORD)timeoutMs)
+			return false;
+		Sleep(1);
+	}
+	return GetLatestFrame(out);
+}
+
+// µÈ´ı¡°¹Ì¶¨Ê±³¤ + ÖÁÉÙÒ»Ö¡ĞÂ»­Ãæ¡±ºóÈ¡×îĞÂÖ¡¡£
+// Óë WaitFreshFrame µÄÇø±ğ£º²»ÔÙÓÃ¡°µÈ n Ö¡¡±À´¼ÆÊ±¡£
+// Ô­À´µÈ 8 Ö¡ÔÚ 30fps ÏÂÔ¼ 267ms£¬µ«Ïà»úÊµ¼ÊÖ»ÓĞ 5fps Ê±¾ÍÊÇ 1.6s£¬Ò»´Î±ê¶¨ 10 ×éÒª 16s¡£
+// ±ê¶¨/È¡³õÊ¼Öµ¶¼ÊÇ¶ÔÍ¬Ò»Î»ÖÃÁ¬ÅÄ¶à´Î×öÈ¥Ò°Öµ£¬ÕæÕıĞèÒªµÄÊÇ¡°»»¹ı»­Ãæ¡±£¬²»ÊÇ¡°Ìø¹ıÈô¸ÉÖ¡¡±£¬
+// Òò´Ë¸ÄÎª°´Ê±¼ä¼Æ£ºÏÈµÈ settleMs£¨ÈÃ»­Ãæ/»ú¹¹ÎÈ¶¨£©£¬ÔÙÒªÇó seq ÖÁÉÙ +1£¨È·±£²»ÊÇÖØ¸´¾ÉÖ¡£©¡£
+static bool WaitSettleFrame(cv::Mat& out, DWORD settleMs = 150, DWORD timeoutMs = 1500)
+{
+	const long long start = g_frameSeq.load(std::memory_order_acquire);
+	const DWORD t0 = GetTickCount();
+	while (GetTickCount() - t0 < settleMs)
+	{
+		if (!g_captureRunning.load()) return false;
+		Sleep(1);
+	}
+	while (g_frameSeq.load(std::memory_order_acquire) - start < 1)
+	{
+		if (!g_captureRunning.load()) return false;
+		if (GetTickCount() - t0 > timeoutMs) return false;
+		Sleep(1);
+	}
+	return GetLatestFrame(out);
+}
+
+// ²É¼¯¾ÍĞ÷¼ì²é£ºÏà»ú open Ö®ºóÒª¹ıÒ»»á¶ù²Å³öÊ×Ö¡£¨USB Ïà»ú³£ 1~3 Ãë£©£¬
+// Õâ¶Î´°¿ÚÀïÈ¡Ö¡±ØÈ»Ê§°Ü£¬·µ»Ø false ÈÃÉÏ²ãÖØÊÔ¶ø²»ÊÇ°×µÈ³¬Ê±¡£
+static bool EnsureCaptureReady(DWORD timeoutMs = 3000)
+{
+	const DWORD t0 = GetTickCount();
+	while (GetTickCount() - t0 < timeoutMs)
+	{
+		if (!g_captureRunning.load()) return false;
+		{
+			std::lock_guard<std::mutex> lk(g_frameLock);
+			if (!g_latestFrame.empty()) return true;
+		}
+		Sleep(10);
+	}
+	return false;
+}
+
+// ÏÖ³¡Êµ²â²É¼¯Ö¡ÂÊ£ºms ÄÚ seq µÄÔöÁ¿¡£·µ»Ø 0 ±íÊ¾Õâ¶ÎÊ±¼äÒ»Ö¡¶¼Ã»ÓĞ¡£
+// ÓÃ¡°²âÒ»¶Î¡±¶ø²»ÊÇ¡°¶ÁÉÏÒ»´ÎÍ³¼ÆÖµ¡±£¬±ÜÃâ¸ÕÆô¶¯Ê±¶Áµ½ 0 Ôì³ÉÎóÅĞ¡£
+static double MeasureCaptureFps(DWORD ms = 400)
+{
+	const long long s0 = g_frameSeq.load(std::memory_order_acquire);
+	const DWORD t0 = GetTickCount();
+	DWORD used = 1;
+	while ((used = GetTickCount() - t0) < ms)
+	{
+		if (!g_captureRunning.load()) return 0.0;
+		Sleep(1);
+	}
+	const long long d = g_frameSeq.load(std::memory_order_acquire) - s0;
+	return d * 1000.0 / (double)used;
+}
+
+// ¾ÍĞ÷Ê§°ÜÊ±¸øÒ»¾äÄÜ¶¨Î»Ô­ÒòµÄËµÃ÷
+static void ReportCaptureNotReady(const char* tag)
+{
+	if (!g_captureOpenTried.load())
+		std::cout << tag << ": ²É¼¯Ïß³ÌÉĞÎ´³¢ÊÔ´ò¿ªÉãÏñÍ·" << std::endl;
+	else if (!g_captureOpenOk.load())
+		std::cout << tag << ": ÉãÏñÍ·´ò¿ªÊ§°Ü(¿ÉÄÜ±»ÆäËû³ÌĞòÕ¼ÓÃ)" << std::endl;
+	else
+		std::cout << tag << ": ÉãÏñÍ·ÒÑ´ò¿ªµ«ÎŞÍ¼ÏñÊä³ö(ÆØ¹â¹ı³¤»òÉè±¸Òì³£)" << std::endl;
+}
+
+// Â¼Ïñ£º´Ó²É¼¯Ïß³ÌµÄ¹²Ïí×îĞÂÖ¡È¡Ò»·İĞ´½øÊÓÆµ£¬±ÜÃâ Camera ×Ô¼ºÔÙ´ò¿ªÒ»Â·ÉãÏñÍ·
+static void CameraRecordSharedFrame()
+{
+	cv::Mat f;
+	if (GetLatestFrame(f))
+		camera.SaveFrame(f);
+}
+
+// ============================================================================
+// Í¼Ïñ´¦Àí¹¤×÷Ïß³Ì
+// ÎªÊ²Ã´µ¥¶À¿ªÏß³Ì£ºgetIntersection Ò»Ö¡ÒªÅÜ Ô¤´¦Àí -> Ï¸»¯ -> Hough -> ROI -> ÄâºÏ£¬
+// µ¥Ö¡¼¸Ê®ºÁÃëÆğ£¬·ÅÔÚ OnTimer ÀïµÈÓÚÄÃ UI Ïß³Ìµ±¼ÆËãÏß³ÌÓÃ£ºÏûÏ¢¶ÓÁĞ±»¶Â×¡£¬
+// ´°¿ÚÍÏ²»¶¯¡¢°´Å¥µã²»¶¯£¬¶¨Ê±Æ÷»¹»á»¥Ïàµş¼Ó¡£
+// ½á¹¹ÊÇ¡¸µ¥²ÛĞÅÏä + ½á¹û²Û¡¹£¬²»ÅÅ¶Ó£º
+//   Ìá½»¶Ë£¨UI Ïß³Ì£© SubmitProcessFrame()  Ö»Áô×îĞÂÒ»Ö¡£¬´¦Àí²»Íê¾Í¸²¸Ç¶ªÆú£»
+//   ¹¤×÷¶Ë£¨±¾Ïß³Ì£©  ProcThreadProc()      È¡Ö¡ -> Ê¶±ğ -> °Ñµş¼Ó²ã»­ºÃ£»
+//   ÏÔÊ¾¶Ë£¨UI Ïß³Ì£© TakeProcessResult()   ÓĞĞÂ½á¹û²ÅÌùÍ¼£¬Ã»ÓĞ¾Í±£³ÖÉÏÒ»Ö¡¡£
+// ÑÓ³ÙÒò´Ëºã¶¨ÔÚ 1 Ö¡ÒÔÄÚ£¬UI ÓÀÔ¶²»»á±»¼ÆËãÍÏ×¡¡£
+// ¹éÊôÔ¼¶¨£ºg_videoTask / g_videoData / g_procDisplay Ö»ÓÉ±¾Ïß³ÌĞ´£¬
+//           UI Ïß³ÌÒ»ÂÉ×ßÏÂÃæÕâ¼¸¸öº¯Êı£¬²»ÒªÔÙÖ±½Ó¶ÁĞ´ÕâĞ©±äÁ¿¡£
+// ============================================================================
+static void DrawVideoOverlay(cv::Mat& img, const ImgData& data);	// ¶¨ÒåÔÚ±¾ÎÄ¼şºóÃæ
+
+static std::mutex             g_procJobLock;
+static cv::Mat                g_procJobFrame;			// ´ı´¦ÀíÖ¡£¨µ¥²Û£©
+static std::atomic<long long> g_procGen(0);			// Ê¶±ğ´úºÅ£ºÃ¿´ÎÖØÖÃ +1£¬ÓÃÀ´¶ªÆú¾É´úºÅµÄ¹ıÆÚ½á¹û
+static long long              g_procJobGen = 0;		// µ±Ç°´ı´¦ÀíÖ¡ÊôÓÚÄÄÒ»´ú
+static std::atomic<bool>      g_procJobPending(false);	// ĞÅÏäÀïÓĞÎ´´¦ÀíÖ¡
+static std::atomic<bool>      g_procResetRequest(false);	// ÇëÇóÇå¿ÕÊ¶±ğ×´Ì¬
+static std::atomic<bool>      g_procRunning(false);
+static std::thread            g_procThread;
+static std::atomic<long long> g_procDropCount(0);		// ±»¸²¸Ç¶ªÆúµÄÖ¡Êı£¨µ÷ÊÔÓÃ£©
+
+static std::mutex             g_procResultLock;
+static cv::Mat                g_procDisplay;			// ÒÑµşºÃ ROI / P1 / P2 µÄÏÔÊ¾Í¼
+static cv::Point2d            g_procP1(0, 0);
+static cv::Point2d            g_procP2(0, 0);
+static long long              g_procResultSeq = 0;		// Ã¿³öÒ»¸ö½á¹û +1
+static long long              g_procTakenSeq = 0;		// UI ÒÑ¾­È¡µ½µÚ¼¸¸ö½á¹û
+
+static void RequestProcessReset()
+{
+	g_procGen.fetch_add(1, std::memory_order_release);	// ´úºÅ¼ÓÒ»£¬ÔÚÂ·ÉÏµÄÖ¡Ò²Ëã¹ıÆÚ
+	g_procResetRequest.store(true, std::memory_order_release);
+}
+
+// UI Ïß³Ìµ÷ÓÃ£ºÍ¶µİÒ»Ö¡£¬²»µÈ½á¹ûÒ²²»×èÈû£»´¦Àí²»¹ıÀ´¾Í¸²¸Ç¾ÉÖ¡
+static void SubmitProcessFrame(const cv::Mat& frame)
+{
+	if (frame.empty()) return;
+	std::lock_guard<std::mutex> lk(g_procJobLock);
+	if (g_procJobPending.load(std::memory_order_relaxed))
+		g_procDropCount.fetch_add(1, std::memory_order_relaxed);
+	g_procJobGen = g_procGen.load(std::memory_order_acquire);	// ¼ÇÏÂÕâÖ¡ÊôÓÚÄÄÒ»´ú
+	frame.copyTo(g_procJobFrame);	// Éî¿½±´£º²É¼¯Ïß³Ì»á¸´ÓÃ»º³å
+	g_procJobPending.store(true, std::memory_order_release);
+}
+
+// UI Ïß³Ìµ÷ÓÃ£ºÈ¡×îĞÂ½á¹û£»Ã»ÓĞĞÂ½á¹û·µ»Ø false£¬µ÷ÓÃ·½Ö±½ÓÌø¹ı±¾´ÎÌùÍ¼
+static bool TakeProcessResult(cv::Mat& display, cv::Point2d& p1, cv::Point2d& p2)
+{
+	std::lock_guard<std::mutex> rk(g_procResultLock);
+	if (g_procResultSeq == g_procTakenSeq || g_procDisplay.empty())
+		return false;
+	g_procTakenSeq = g_procResultSeq;
+	g_procDisplay.copyTo(display);
+	p1 = g_procP1;
+	p2 = g_procP2;
+	return true;
+}
+
+// ¹¤×÷Ïß³ÌÖ÷Ìå£ºËùÓĞÍ¼Ïñ¼ÆËã¶¼ÔÚÕâÀï£¬ËãÍêÖ»½»½Ó½á¹û
+static void ProcThreadProc()
+{
+	while (g_procRunning.load(std::memory_order_relaxed))
+	{
+		if (g_procResetRequest.exchange(false))
+		{
+			std::lock_guard<std::mutex> lk(g_procJobLock);
+			g_procJobFrame.release();
+			g_procJobPending.store(false);
+			g_videoData = ImgData();	// Çå¿ÕÉÏÒ»ÂÖµÄ ROI / ½»µãÀúÊ·
+			g_videoTask.Reset();
+			std::lock_guard<std::mutex> rk(g_procResultLock);
+			g_procDisplay.release();
+			g_procP1 = cv::Point2d(0, 0);
+			g_procP2 = cv::Point2d(0, 0);
+			++g_procResultSeq;			// ÈÃ UI ¶ªµôÖØÖÃÖ®Ç°µÄ¾ÉÍ¼
+		}
+
+		cv::Mat frame;
+		long long jobGen = 0;
+		{
+			std::lock_guard<std::mutex> lk(g_procJobLock);
+			if (g_procJobPending.load(std::memory_order_acquire) && !g_procJobFrame.empty())
+			{
+				frame = g_procJobFrame;
+				jobGen = g_procJobGen;
+				g_procJobPending.store(false, std::memory_order_release);
+			}
+		}
+		if (frame.empty())
+		{
+			Sleep(3);	// ¿ÕÏĞÈÃ³ö CPU£¬±ğ¿Õ×ª
+			continue;
+		}
+
+		cv::Mat display;
+		try
+		{
+			// ÖØ¼ÆËã£ºÔ¤´¦Àí / Ï¸»¯ / Hough / ROI / Ö±ÏßÄâºÏ
+			g_videoTask.getIntersection(g_videoData, frame, cv::Point2d(0, 0));
+			display = frame.clone();
+			DrawVideoOverlay(display, g_videoData);	// µş¼Ó²ãÒ²ÔÚÕâÀï»­£¬UI Ö»¸ºÔğÌùÍ¼
+		}
+		catch (const cv::Exception& e)
+		{
+			std::cout << "Í¼Ïñ´¦ÀíÏß³ÌÒì³£(cv): " << e.what() << std::endl;
+			continue;	// ÕâÒ»Ö¡¶ªµô£¬Ïß³Ì²»ÄÜËÀ
+		}
+		catch (const std::exception& e)
+		{
+			std::cout << "Í¼Ïñ´¦ÀíÏß³ÌÒì³£: " << e.what() << std::endl;
+			continue;
+		}
+
+		// ÕâÖ¡ÊÇ·ñÒÑ¾­±»¡¸ÖØÖÃ¡¹×÷·Ï£º×÷·Ï¾Í¶ª£¬²»ÄÜ°Ñ¾É×´Ì¬µÄ½á¹û·¢¸ø UI
+		if (jobGen != g_procGen.load(std::memory_order_acquire))
+			continue;
+
+		std::lock_guard<std::mutex> rk(g_procResultLock);
+		g_procDisplay = display;
+		g_procP1 = g_videoData.intersection;
+		g_procP2 = g_videoData.intersection2;
+		++g_procResultSeq;
+	}
+}
+
+static void StartProcessThread()
+{
+	if (g_procRunning.exchange(true)) return;	// ÒÑ¾­ÔÚÅÜ
+	g_procThread = std::thread(ProcThreadProc);
+}
+
+static void StopProcessThread()
+{
+	if (!g_procRunning.exchange(false)) return;	// Ã»ÔÚÅÜ
+	if (g_procThread.joinable())
+		g_procThread.join();	// µÈµ±Ç°ÕâÒ»Ö¡ËãÍêÔÙÍË³ö
+}
+
 // Ë®Æ½/ÊúÖ±°´Å¥µÄ½»µã¼ÇÂ¼×´Ì¬
 static std::ofstream g_intersectionLog;
 static int g_intersectionRecordAxis = 0;  // 0: Î´¼ÇÂ¼£¬1: Ë®Æ½£¬2: ÊúÖ±
 static int g_intersectionFrameIndex = 0;
 static void StopIntersectionRecord();
-static void WriteIntersectionRecord();
+static void WriteIntersectionRecord(const cv::Point2d& p1, const cv::Point2d& p2);
 
 // CPage1Dlg ¶Ô»°¿ò
 #define M_PI 3.14169265
@@ -167,11 +496,14 @@ CPage1Dlg::CPage1Dlg(CWnd* pParent /*=NULL*/)	// CPage1Dlg ÀàµÄ¹¹Ôìº¯ÊıÊµÏÖ£¬ÓÃÓ
 	, m_lastLimitMask(0xFF)// ÏŞÎ»²âÊÔ£º³õÊ¼ÖÃÎª¡¸Î´¼ÇÂ¼¡¹£¬Ê×´Î¶Áµ½´¥·¢¼´ÌáÊ¾
 	, m_vTopVertOut(0.0)
 {
-
+	StartCaptureThread();	// ²É¼¯Ïß³Ì£ºÈ«³ÌĞòÎ¨Ò»·ÃÎÊ cap µÄµØ·½
+	StartProcessThread();	// Í¼Ïñ´¦ÀíÏß³Ì£ºÊ¶±ğ / Hough / ÄâºÏ¶¼ÔÚÕâÌõÏß³ÌÉÏÅÜ
 }
 
 CPage1Dlg::~CPage1Dlg()
 {
+	StopProcessThread();	// ÏÈÍ£Í¼Ïñ´¦ÀíÏß³Ì£¨Ëü¿ÉÄÜÕıÔÚÓÃ²É¼¯Ö¡£©
+	StopCaptureThread();	// ÔÙÍ£²É¼¯Ïß³Ì£¬×îºóÈÃ cap ËæÈ«¾Ö¶ÔÏóÎö¹¹
 	//KillTimer(13);
 }
 
@@ -284,7 +616,6 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BUTTON10, &CPage1Dlg::OnBnClickedButton10)
 	ON_BN_CLICKED(IDC_BUTTON9, &CPage1Dlg::OnBnClickedButton9)
 	ON_BN_CLICKED(IDC_BUTTON11, &CPage1Dlg::OnBnClickedButton11)
-	ON_BN_CLICKED(IDC_BUTTON12, &CPage1Dlg::OnBnClickedButton12)
 	ON_BN_CLICKED(IDC_BUTTON13, &CPage1Dlg::OnBnClickedButton13)
 	ON_BN_CLICKED(IDC_BUTTON14, &CPage1Dlg::OnBnClickedButton14)
 	ON_BN_CLICKED(IDC_BUTTON15, &CPage1Dlg::OnBnClickedButton15)
@@ -381,7 +712,7 @@ void CPage1Dlg::RobotInit() {// ³õÊ¼Î»ÖÃ¹éÁã£ºÏÈË®Æ½£¨×²ºóÏŞÎ»¡úÉì³ö30mm£©£¬ÔÙÊú
 	R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
 	if (!H_over)
 	{
-		R1.LinearV[Hori] = (H_end_flag ? 1.0 : -1.0);//mm/s
+		R1.LinearV[Hori] = (H_end_flag ? 1.5 : -1.5);//mm/s
 		if (!H_end_flag) {//Ã»µ½Ä©¶Ë£¬ÅĞ¶ÏÎ»ÖÃ
 						  //²ÉÑùÏŞÎ»¿ª¹Ø
 			unsigned char LimitSwitch;//¿ª¹Ø£º£¨ºó£¬ÖĞ£¬Ç°£¬ÉÏ£¬ÏÂ£©
@@ -509,7 +840,6 @@ void CPage1Dlg::OnBnClickedButton3(){
 	KillTimer(5);
 	KillTimer(6);
 	KillTimer(7);
-	KillTimer(8);
 	KillTimer(9);
 	KillTimer(10);
 	KillTimer(11);
@@ -673,7 +1003,7 @@ double xxx = 0.0;
 int Xcount = 0;
 
 double timestamp;
-bool captureFrameWithDistance(cv::VideoCapture& cap, int frameCount, double distance, double& timestamp,Point2d &P) {
+bool captureFrameWithDistance(int frameCount, double distance, double& timestamp, Point2d& P) {
 	cv::Mat frame;
 	LPCWSTR folderName = L"Get_Photo";
 	char dat[100];
@@ -691,7 +1021,7 @@ bool captureFrameWithDistance(cv::VideoCapture& cap, int frameCount, double dist
 	// Ê¹ÓÃÍ¬Ò»ÀàĞÍÊ±ÖÓ£¨¸ß·Ö±æÂÊÊ±ÖÓ£©
 	auto start = std::chrono::high_resolution_clock::now();
 	// ²¶»ñÖ¡
-	if (!cap.read(frame) || frame.empty()) 	return false;
+	if (!GetLatestFrame(frame))	return false;
 	std::snprintf(dat, sizeof(dat), "Get_Photo/%d_%.2f_mm.jpg",frameCount, distance);
 	// ±£´æÍ¼Ïñ
 	if (!cv::imwrite(dat, frame)) {
@@ -844,7 +1174,7 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 			}
 			m_static1.Format(_T("distance: %.2f mm"),xxx);
 			Point2d p;
-			captureFrameWithDistance(cap, Xcount, xxx, timestamp,p);
+			captureFrameWithDistance(Xcount, xxx, timestamp, p);
 			std::snprintf(dat, sizeof(dat), "(%f,%f\n",p.x, p.y);
 			m_static1 = dat;
 			UpdateData(FALSE);
@@ -871,53 +1201,81 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 	if (nIDEvent == 7) {
 		SelfRotate(selfrotateangle, true);
 	}
-	if (nIDEvent == 8) {
-		cv::Mat frame;
-		if (cap.read(frame)) { /* cv::imshow("img",frame); */ }
-	}
 	if (nIDEvent == 9) {
 		FindInitial();
 	}
 	if (nIDEvent == 10) {
+		static DWORD s_horiStart = 0;
+		if (s_horiStart == 0) s_horiStart = GetTickCount();
 		bool done = Hori_Move(horitemp);
-		if (done && g_intersectionRecordAxis == 1)
-			StopIntersectionRecord();
+		if (done) {
+			s_horiStart = 0;
+			if (g_intersectionRecordAxis == 1)
+				StopIntersectionRecord();
+		}
+		else if (GetTickCount() - s_horiStart > 20000) {
+			// ¶µµ×£º20 ÃëÈÔÎ´µ½Î»¾ÍÇ¿ÖÆÍ£³µ
+			std::cout << "timer10: Ë®Æ½ÒÆ¶¯³¬Ê±Î´µ½Î»£¬Ç¿ÖÆÍ£³µ" << std::endl;
+			R1.ClearAllV();
+			R1.V2PSC();
+			Port1.MotorCtrl(R1.PSC);
+			KillTimer(10);
+			R1.HoriMoveCpFlag = true;
+			s_horiStart = 0;
+		}
 	}
 	if (nIDEvent == 11) {
+		static DWORD s_vertiStart = 0;
+		if (s_vertiStart == 0) s_vertiStart = GetTickCount();
 		bool done = Verti_Move(vertitemp);
-		if (done && g_intersectionRecordAxis == 2)
-			StopIntersectionRecord();
+		if (done) {
+			s_vertiStart = 0;
+			if (g_intersectionRecordAxis == 2)
+				StopIntersectionRecord();
+		}
+		else if (GetTickCount() - s_vertiStart > 20000) {
+			// ¶µµ×£º20 ÃëÈÔÎ´µ½Î»¾ÍÇ¿ÖÆÍ£³µ£¬±ÜÃâ UI ¿¨¶Ùµ¼ÖÂµç»úÒ»Ö±×ª
+			std::cout << "timer11: ÊúÖ±ÒÆ¶¯³¬Ê±Î´µ½Î»£¬Ç¿ÖÆÍ£³µ" << std::endl;
+			R1.ClearAllV();
+			R1.V2PSC();
+			Port1.MotorCtrl(R1.PSC);
+			KillTimer(11);
+			R1.VertiMoveCpFlag = true;
+			s_vertiStart = 0;
+		}
 	}
 	if (nIDEvent == 12) {
 		FindAngle();
 	}
 	if (nIDEvent == 13) {
-		if (!cap.isOpened()) {
+		if (!g_captureRunning.load()) {
 			KillTimer(13);
 			return;
 		}
 
 		cv::Mat frame;
-		if (!cap.read(frame) || frame.empty()) {
-			// ÉãÏñÍ·Å¼¶û¶ªÖ¡Ê±¼ÌĞø³¢ÊÔ£¬Á¬ĞøÊ§°ÜÔòÍ£Ö¹²É¼¯
-			if (++g_captureFailCount >= 10) {
+		if (!GetLatestFrame(frame)) {
+			// ²É¼¯Ïß³Ì¸ÕÆô¶¯Ê±¿ÉÄÜ»¹Ã»²ú³öÖ¡£»Á¬ĞøÊ§°Ü×ã¹»¶à´Î²ÅÍ£Ö¹ÏÔÊ¾
+			if (++g_captureFailCount >= 25) {
 				KillTimer(13);
 				g_captureFailCount = 0;
 				StopIntersectionRecord();
-				AfxMessageBox(_T("ÉãÏñÍ·¶ÁÈ¡Ê§°Ü£¬ÒÑÍ£Ö¹²É¼¯¡£"));
+				AfxMessageBox(_T("ÉãÏñÍ·¶ÁÈ¡Ê§°Ü£¬ÒÑÍ£Ö¹²É¼¯£¡"));
 			}
 			return;
 		}
 		g_captureFailCount = 0;
 
-		// ¶Ôµ±Ç°ÉãÏñÍ·Ö¡Ö´ĞĞÍ¼Ïñ´¦Àí
-		g_videoTask.getIntersection(g_videoData, frame, cv::Point2d(0, 0));
-		WriteIntersectionRecord();
+		// Ö»Í¶µİ£¬²»¼ÆËã£ºÔ¤´¦Àí / Ï¸»¯ / Hough / ROI / ÄâºÏ¶¼ÔÚÍ¼Ïñ´¦ÀíÏß³ÌÀïÅÜ
+		SubmitProcessFrame(frame);
 
-		// °ÑÄâºÏÖ±ÏßºÍ½»µãµş¼Óµ½Ô­Ê¼Ö¡ÉÏ£¬ÔÙÏÔÊ¾µ½ IDC_PICTURE
-		cv::Mat display = frame.clone();
-		DrawVideoOverlay(display, g_videoData);
-		ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+		// ÓĞĞÂ½á¹û²ÅÌùÍ¼£»ÕâÒ»Ö¡»¹Ã»ËãÍê¾Í±£³ÖÉÏÒ»Ö¡£¬UI Ïß³Ì²»»á±»¼ÆËãÍÏ×¡
+		cv::Mat display;
+		cv::Point2d p1, p2;
+		if (TakeProcessResult(display, p1, p2)) {
+			WriteIntersectionRecord(p1, p2);
+			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+		}
 	}
 	if (nIDEvent == 14) {
 		if (!g_videoFileCap.isOpened()) {
@@ -936,13 +1294,16 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 		// »º´æµ±Ç°ÊÓÆµÖ¡£¬¼±Í£ºó¡°Ö±Ïß·½³ÌÏÔÊ¾¡±Ê¹ÓÃÕâÒ»Ö¡
 		g_lastVideoFrame = frame.clone();
 
-		// Óë¼ÓÔØÍ¼Ïñ°´Å¥±£³ÖÒ»ÖÂµÄÍ¼Ïñ´¦ÀíÓëÏÔÊ¾Á÷³Ì
-		g_videoTask.getIntersection(g_videoData, frame, cv::Point2d(0, 0));
-		WriteIntersectionRecord();
+		// ÊÓÆµÖ¡Í¬ÑùÖ»Í¶µİ£ºÊ¶±ğÔÚ¹¤×÷Ïß³Ì£¬²¥·Å½Ú×à²»ÊÜµ¥Ö¡ºÄÊ±Ó°Ïì
+		SubmitProcessFrame(frame);
 
-		cv::Mat display = frame.clone();
-		DrawVideoOverlay(display, g_videoData);
-		ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+		// ½á¹ûÓëËù´¦ÀíµÄÖ¡ÊÇÍ¬Ò»ÕÅ£¨µş¼Ó²ãÔÚÍ¶µİµÄÄÇÒ»Ö¡ÉÏ»­ºÃ£©£¬Ö»ÊÇÍíÒ»¸ö tick ÏÔÊ¾
+		cv::Mat display;
+		cv::Point2d p1, p2;
+		if (TakeProcessResult(display, p1, p2)) {
+			WriteIntersectionRecord(p1, p2);
+			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+		}
 	}
 	if (nIDEvent == 15) {	// ÏŞÎ»²âÊÔÄ£Ê½£º¶¨Ê±²ÉÑùÏŞÎ»¿ª¹Ø
 		LimitTestTick();
@@ -1021,14 +1382,19 @@ void CPage1Dlg::OnBnClickedButton8()
 	KillTimer(1);
 	KillTimer(2);
 	KillTimer(3);
-	if (!cap.isOpened()) {
+	if (!g_captureRunning.load()) {
 		std::cerr << "ÎŞ·¨´ò¿ªÉãÏñÍ·" << std::endl;
 		return ;
 	}
-	// ÉèÖÃÉãÏñÍ·²ÎÊı
-	cap.set(cv::CAP_PROP_FRAME_WIDTH, 640);
-	cap.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
-	cap.set(cv::CAP_PROP_FPS, 30);
+	// ÉèÖÃÉãÏñÍ·²ÎÊı£¨Óë²É¼¯Ïß³Ì´®ĞĞ»¯£©
+	{
+		std::lock_guard<std::mutex> lk(g_capLock);
+		if (cap.isOpened()) {
+			cap.set(cv::CAP_PROP_FRAME_WIDTH, 640);
+			cap.set(cv::CAP_PROP_FRAME_HEIGHT, 480);
+			cap.set(cv::CAP_PROP_FPS, 30);
+		}
+	}
 	Sleep(3000);
 	Xcount = 0;
 	SetTimer(4, 200, nullptr);  // µÚÒ»¸ö²ÎÊıÊÇ¶¨Ê±Æ÷ ID£¬µÚ¶ş¸ö²ÎÊıÊÇ¼ä¸ôÊ±¼ä£¨ºÁÃë£©
@@ -1057,25 +1423,49 @@ void CPage1Dlg::CalibrateHori()
 	{
 	case 0:
 	{
-		if (!cap.isOpened()) return;
-		cv::Mat frame;// ¶ªÆúÇ° N Ö¡£¬±£Áô×îĞÂÒ»Ö¡
-		const int N = 8;
-		Log.OpenFile("HORICALIBRATE", Log.HoriCalibrateFile);
-
-		for (int i = 0; i < 10; i++)
+		if (!g_captureRunning.load()) return;
+		if (!EnsureCaptureReady(3000))	// Ïà»ú¸Õ´ò¿ª»¹Ã»³öÊ×Ö¡Ê±£¬µÈÏÂÒ»ÂÖ timer5 ÖØÊÔ
 		{
-			for (int i = 0; i < N; ++i) cap.grab();   // Ö»×¥²»½âÂë£¬×î¿ì
-			if (cap.retrieve(frame) && !frame.empty())	// °Ñ ×î½üÒ»´Î cap.grab() ×¥µ½µÄÍ¼Ïñ ½âÂëµ½ frame£¬³É¹¦·µ»Øtrue
+			ReportCaptureNotReady("CalibrateHori");
+			if (++g_caliWaitRetry <= 3) return;	// Ô¼ 12 ÃëÈÔÎŞÊ×Ö¡¾ÍÌáÊ¾£¬²»ÒªÎŞÏŞµÈ
+			g_caliWaitRetry = 0;
+			std::cout << "CalibrateHori: Á¬Ğø¶à´Î²É¼¯Î´¾ÍĞ÷£¬ÖÕÖ¹±¾´ÎË®Æ½±ê¶¨" << std::endl;
+			KillTimer(5);
+			R1.califlag = 0;
+			R1.Hcaliflag = 0;
+			AfxMessageBox(_T("ÉãÏñÍ·Ã»ÓĞÊä³öÍ¼Ïñ£¬Ë®Æ½±ê¶¨ÒÑÖÕÖ¹£¨Çë¼ì²éÏà»úÊÇ·ñ±»ÆäËû³ÌĞòÕ¼ÓÃ£©"));
+			return;
+		}
+		g_caliWaitRetry = 0;
+		cv::Mat frame;
+		const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
+		Log.OpenFile("HORICALIBRATE", Log.HoriCalibrateFile);
+		std::cout << "CalibrateHori ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
+
+		for (int i = 0; i < 10; ++i)
+		{
+			if (!WaitSettleFrame(frame, settleMs))
 			{
-				double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
-				sumx.push_back(x_temp);
-				Log.HoriCalibrateFile << x_temp << "\n";
+				Log.HoriCalibrateFile << "wait fresh frame timeout, abort" << "\n";
+				break;
 			}
-			else {	//	Èç¹û½âÂëÊ§°Ü»òÕßµÃµ½¿ÕÖ¡£¬ÔòºöÂÔ´Ë´Î¼ÆÊı¡£È·±£Ã¿´ÎµÃµ½10¸öÊı¾İ
-				i--;
-			}
+			double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
+			sumx.push_back(x_temp);
+			Log.HoriCalibrateFile << x_temp << "\n";
+		}
+		if (sumx.size() < 3)
+		{
+			// È¡Ö¡Ê§°Ü£ºÖÕÖ¹±¾´Î±ê¶¨£¬±ÜÃâÓÃ¿ÕÑù±¾¼ÌĞø×öÄâºÏ
+			Log.HoriCalibrateFile << "not enough samples, abort" << "\n";
+			Log.CloseFile(Log.HoriCalibrateFile);
+			KillTimer(5);
+			R1.califlag = 0;
+			R1.Hcaliflag = 0;
+			AfxMessageBox(_T("Ë®Æ½±ê¶¨È¡Ö¡Ê§°Ü£¬ÒÑÖÕÖ¹£¨Ïê¼û HORICALIBRATE ÈÕÖ¾£©"));
+			return;
 		}
 		sumx_rmv = removeOutliersIQRSmallSample(sumx);
+		std::cout << "CalibrateHori ±¾ÂÖÓĞĞ§Ñù±¾ " << sumx_rmv.size() << " ¸ö" << std::endl;
 
 		for (int i = 0; i < sumx_rmv.size(); i++)
 		{
@@ -1120,9 +1510,16 @@ void CPage1Dlg::CalibrateHori()
 	{
 		//auto coefficients = LinearFit(pointx, horidis, 'x');	//	ÄâºÏÏµÊı²¢»æÍ¼
 		//auto coefficients = LinearFit(a, b, 'x');	//	ÄâºÏÏµÊı²¢»æÍ¼
+		if (R1.HoriPoints.size() < 2 || R1.HoriPoints.size() != R1.HoriDis.size()) {
+			std::cout << "CalibrateHori: Ñù±¾²»×ã»ò³¤¶È²»Ò»ÖÂ£¬Ìø¹ıÄâºÏ" << std::endl;
+			KillTimer(5);
+			R1.califlag = 0;
+			break;
+		}
 		auto coefficients = LinearFit(R1.HoriPoints, R1.HoriDis, 'x');	//	ÄâºÏÏµÊı²¢»æÍ¼
 		R1.Hori_a = coefficients.first;
 		R1.Hori_b = coefficients.second;
+		std::cout << "CalibrateHori ÄâºÏÍê³É: a=" << R1.Hori_a << ", b=" << R1.Hori_b << std::endl;
 		KillTimer(5);
 		R1.califlag = 0;
 		break;
@@ -1144,7 +1541,7 @@ void CPage1Dlg::OnBnClickedButton18()	//	ÊúÖ±±ê¶¨
 	//vertidis.clear();
 	R1.VertiDis.clear();
 	R1.VertiPoints.clear();
-	R1.VertOut = 35.0;
+	R1.VertOut = 30.0;
 	SetTimer(5, 1000, nullptr);	//¶¨Ê±Æ÷5Ö´ĞĞ±ê¶¨³ÌĞò
 }
 
@@ -1154,40 +1551,64 @@ void CPage1Dlg::CalibrateVerti()
 	{
 	case 0:
 	{
-		if (!cap.isOpened()) return;
-		cv::Mat frame;// ¶ªÆúÇ° N Ö¡£¬±£Áô×îĞÂÒ»Ö¡
-		const int N = 8;
-		Log.OpenFile("VERTICALIBRATE", Log.VertiCalibrateFile);
-
-		for (int i = 0; i < 10; i++)
+		if (!g_captureRunning.load()) return;
+		if (!EnsureCaptureReady(3000))	// Ïà»ú¸Õ´ò¿ª»¹Ã»³öÊ×Ö¡Ê±£¬µÈÏÂÒ»ÂÖ timer5 ÖØÊÔ
 		{
-			for (int i = 0; i < N; ++i) cap.grab();   // Ö»×¥²»½âÂë£¬×î¿ì
-			if (cap.retrieve(frame) && !frame.empty())
+			ReportCaptureNotReady("CalibrateVerti");
+			if (++g_caliWaitRetry <= 3) return;	// Ô¼ 12 ÃëÈÔÎŞÊ×Ö¡¾ÍÌáÊ¾£¬²»ÒªÎŞÏŞµÈ
+			g_caliWaitRetry = 0;
+			std::cout << "CalibrateVerti: Á¬Ğø¶à´Î²É¼¯Î´¾ÍĞ÷£¬ÖÕÖ¹±¾´ÎÊúÖ±±ê¶¨" << std::endl;
+			KillTimer(5);
+			R1.califlag = 0;
+			R1.Vcaliflag = 0;
+			AfxMessageBox(_T("ÉãÏñÍ·Ã»ÓĞÊä³öÍ¼Ïñ£¬ÊúÖ±±ê¶¨ÒÑÖÕÖ¹£¨Çë¼ì²éÏà»úÊÇ·ñ±»ÆäËû³ÌĞòÕ¼ÓÃ£©"));
+			return;
+		}
+		g_caliWaitRetry = 0;
+		cv::Mat frame;
+		const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
+		Log.OpenFile("VERTICALIBRATE", Log.VertiCalibrateFile);
+		std::cout << "CalibrateVerti ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
+
+		for (int i = 0; i < 10; ++i)
+		{
+			if (!WaitSettleFrame(frame, settleMs))
 			{
-				double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
-				sumy.push_back(y_temp);
-				Log.VertiCalibrateFile << y_temp << "\n";
+				Log.VertiCalibrateFile << "wait fresh frame timeout, abort" << "\n";
+				break;
 			}
-			else {
-				i--;
-			}
+			double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
+			sumy.push_back(y_temp);
+			Log.VertiCalibrateFile << y_temp << "\n";
+		}
+		if (sumy.size() < 3)
+		{
+			// È¡Ö¡Ê§°Ü£ºÖÕÖ¹±¾´Î±ê¶¨£¬±ÜÃâÓÃ¿ÕÑù±¾¼ÌĞø×öÄâºÏ
+			Log.VertiCalibrateFile << "not enough samples, abort" << "\n";
+			Log.CloseFile(Log.VertiCalibrateFile);
+			KillTimer(5);
+			R1.califlag = 0;
+			R1.Vcaliflag = 0;
+			AfxMessageBox(_T("ÊúÖ±±ê¶¨È¡Ö¡Ê§°Ü£¬ÒÑÖÕÖ¹£¨Ïê¼û VERTICALIBRATE ÈÕÖ¾£©"));
+			return;
 		}
 		sumy_rmv = removeOutliersIQRSmallSample(sumy);
+		std::cout << "CalibrateVerti ±¾ÂÖÓĞĞ§Ñù±¾ " << sumy_rmv.size() << " ¸ö" << std::endl;
 
 		for (int i = 0; i < sumy_rmv.size(); i++)
 		{
 			R1.VertiPoints.push_back(sumy_rmv[i]);
-			R1.VertiDis.push_back(R1.VertOut - 35.0);
+			R1.VertiDis.push_back(R1.VertOut - 25.0);
 		}
 
 		Log.VertiCalibrateFile << "-----------------------" << "\n";
 		for (int i = 0; i < size(sumy_rmv); i++)
 		{
 			Log.VertiCalibrateFile << sumy_rmv[i] << "\t";
-			Log.VertiCalibrateFile << R1.VertOut - 35.0 << "\n";
+			Log.VertiCalibrateFile << R1.VertOut - 25.0 << "\n";
 		}
 		//pointy.push_back(accumulate(sumy_rmv.begin(), sumy_rmv.end(), 0.0) / sumy_rmv.size());
-		//vertidis.push_back(R1.VertOut - 35.0);
+		//vertidis.push_back(R1.VertOut - 25.0);
 		
 		sumy.clear();
 		sumy_rmv.clear();
@@ -1196,10 +1617,10 @@ void CPage1Dlg::CalibrateVerti()
 		R1.isVertiMove = false;// ÖØÖÃÊúÖ±ÒÆ¶¯×´Ì¬
 		R1.VertiMoveCpFlag = false;
 		SetTimer(11, 1, nullptr);	//	´¥·¢ÊúÖ±ÒÆ¶¯º¯Êı¶¨Ê±Æ÷
-		R1.Vcaliflag = 1;	//	ÇĞ»»µ½×´Ì¬1µÈ´ıË®Æ½ÒÆ¶¯Ö´ĞĞÍê
+		R1.Vcaliflag = 1;	//	ÇĞ»»µ½×´Ì¬1µÈ´ıÊúÖ±ÒÆ¶¯Ö´ĞĞÍê
 		Log.CloseFile(Log.VertiCalibrateFile);
 		break;
-	}
+	 }
 	case 1:
 	{
 		if (R1.VertiMoveCpFlag)	//	µÈ´ıË®Æ½ÒÆ¶¯Ö´ĞĞÍê
@@ -1217,9 +1638,16 @@ void CPage1Dlg::CalibrateVerti()
 	{
 		//auto coefficients = LinearFit(pointy, vertidis, 'y');
 		//auto coefficients = LinearFit(a, b, 'y');
+		if (R1.VertiPoints.size() < 2 || R1.VertiPoints.size() != R1.VertiDis.size()) {
+			std::cout << "CalibrateVerti: Ñù±¾²»×ã»ò³¤¶È²»Ò»ÖÂ£¬Ìø¹ıÄâºÏ" << std::endl;
+			KillTimer(5);
+			R1.califlag = 0;
+			break;
+		}
 		auto coefficients = LinearFit(R1.VertiPoints, R1.VertiDis, 'y');
 		R1.Verti_a = coefficients.first;
 		R1.Verti_b = coefficients.second;
+		std::cout << "CalibrateVerti ÄâºÏÍê³É: a=" << R1.Verti_a << ", b=" << R1.Verti_b << std::endl;
 		KillTimer(5);
 		R1.califlag = 0;
 		break;
@@ -1358,7 +1786,7 @@ bool CPage1Dlg::SelfRotate(double SetAngle, bool enableCamera)	//ÒÔĞ¡³µÂÖ¾àÖĞĞÄÎ
 		QueryPerformanceCounter(&m_lastTime7);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
 	}
 
-	if (enableCamera) camera.SaveFrame();
+	if (enableCamera) CameraRecordSharedFrame();
 
 	LARGE_INTEGER currentTime;
 	QueryPerformanceCounter(&currentTime);
@@ -1405,67 +1833,11 @@ bool CPage1Dlg::SelfRotate(double SetAngle, bool enableCamera)	//ÒÔĞ¡³µÂÖ¾àÖĞĞÄÎ
 }
 
 
-void CPage1Dlg::OnBnClickedButton12()
-{
-	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
-	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
-
-	SetTimer(8, 100, nullptr);
-
-	// ´´½¨ÓÃÓÚ±£´æÕÕÆ¬µÄÎÄ¼ş¼Ğ
-	LPCWSTR folderName = L"SamplePhotos";
-	if (CreateDirectory(folderName, NULL) || GetLastError() == ERROR_ALREADY_EXISTS) {
-		// ÎÄ¼ş¼Ğ´´½¨³É¹¦»òÒÑ´æÔÚ
-	}
-	else {
-		// ´´½¨ÎÄ¼ş¼ĞÊ§°Ü
-		AfxMessageBox(_T("ÎŞ·¨´´½¨ SamplePhotos ÎÄ¼ş¼Ğ£¡"));
-		return;
-	}
-
-	// ÅÄÕÕ²¢±£´æ
-	cv::Mat frame;
-	if (cap.read(frame) && !frame.empty()) {
-		// ´´½¨ÎÄ¼şÃû£¬°üº¬½Ç¶ÈĞÅÏ¢
-		char filename[200];
-		std::snprintf(filename, sizeof(filename), "SamplePhotos/%.2f_%.2f_%.2f_%.2f.jpg",
-			R1.AngleOut, // ½Ç¶ÈÖµ
-			R1.VertOut,  // H1Öµ
-			R1.HoriOut,  // L2Öµ
-			X0);	// X·½ÏòÎ»ÒÆ
-		cv::imwrite(filename, frame);// ±£´æÍ¼Ïñ
-	}
-
-	SampleLogFile.open("SampleData.txt", std::ios::out);
-	if (!SampleLogFile.is_open()) {
-		AfxMessageBox(_T("ÎŞ·¨´ò¿ª SampleData.txt ÎÄ¼ş£¡"));
-		return;
-	}
-
-	if (SampleLogFile.is_open()) {
-		SampleLogFile << "Angle(deg)\tH1\tL2\tX0\n";
-	}
-
-	// ¼ÇÂ¼µ½ÎÄ¼ş
-	if (SampleLogFile.is_open()) {
-		SampleLogFile << R1.AngleOut << "\t"
-			<< R1.VertOut << "\t"
-			<< R1.HoriOut << "\t"
-			<< X0 << "\n";
-	}
-	char dat[100];
-	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f", R1.AngleOut, R1.VertOut, R1.HoriOut, X0);
-	m_static1 = dat;
-	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
-	//UpdateData(FALSE);
-}
-
 // ¼ÓÔØÍ¼Ïñ°´Å¥£ºÆô¶¯ÉãÏñÍ·²É¼¯£¬Ã¿ 100 ms È¡Ò»Ö¡£¬´¦ÀíºóÏÔÊ¾ÔÚ IDC_PICTURE ÉÏ
 void CPage1Dlg::OnBnClickedButtonLoadVideo()
 {
 	KillTimer(13);
 	KillTimer(14);
-	KillTimer(8);  // ±ÜÃâÓë²ÉÑùÔ¤ÀÀ¶¨Ê±Æ÷Í¬Ê±¶ÁÈ¡Í¬Ò»¸öÉãÏñÍ·
 	StopIntersectionRecord();
 	g_videoSourceFlag = 0;
 	g_useFrozenFrame = false;
@@ -1473,16 +1845,19 @@ void CPage1Dlg::OnBnClickedButtonLoadVideo()
 	if (g_videoFileCap.isOpened())
 		g_videoFileCap.release();
 
-	if (!cap.isOpened()) {
-		if (!cap.open(0)) {
-			AfxMessageBox(_T("ÎŞ·¨´ò¿ªÉãÏñÍ·£¡"));
-			return;
-		}
+	bool camOpened = true;
+	{
+		std::lock_guard<std::mutex> lk(g_capLock);	// Óë²É¼¯Ïß³Ì´®ĞĞ»¯£¬±ÜÃâÖØ¸´ open
+		if (!cap.isOpened())
+			camOpened = cap.open(0) != 0;
+	}
+	if (!camOpened) {
+		AfxMessageBox(_T("ÎŞ·¨´ò¿ªÉãÏñÍ·£¡"));
+		return;
 	}
 
 	// ÖØĞÂ¿ªÊ¼²É¼¯Ê±£¬Í¼Ïñ´¦Àí´ÓÊ×Ö¡×´Ì¬¿ªÊ¼
-	g_videoData = ImgData();
-	g_videoTask.Reset();
+	RequestProcessReset();	// ½»ÓÉÍ¼Ïñ´¦ÀíÏß³ÌÇå¿Õ ROI / ½»µã×´Ì¬
 	g_captureFailCount = 0;
 
 	// 100 ms ¶¨Ê±Æ÷£ºÃ¿Ãë´¦Àí 10 Ö¡
@@ -1510,14 +1885,8 @@ static bool GetProcessFrame(cv::Mat& frame)
 		return true;
 	}
 
-	if (!cap.isOpened() && !cap.open(0)) {
-		AfxMessageBox(_T("ÎŞ·¨´ò¿ªÉãÏñÍ·£¡"));
+	if (!GetLatestFrame(frame))	// ²É¼¯Ïß³Ì²ú³ö×îĞÂÖ¡ºóÈ¡Ò»·İ¸±±¾£¬ÉãÏñÍ·ÓÉ²É¼¯Ïß³Ì¸ºÔğ´ò¿ª
 		return false;
-	}
-	if (!cap.read(frame) || frame.empty()) {
-		AfxMessageBox(_T("¶ÁÈ¡ÉãÏñÍ·Ö¡Ê§°Ü£¡"));
-		return false;
-	}
 	return true;
 }
 
@@ -1547,13 +1916,14 @@ static void StopIntersectionRecord()
 }
 
 // ½«µ±Ç°Ö¡´¦ÀíµÃµ½µÄÁ½¸ö½»µãĞ´Èë txt
-static void WriteIntersectionRecord()
+static void WriteIntersectionRecord(const cv::Point2d& p1In, const cv::Point2d& p2In)
 {
 	if (g_intersectionRecordAxis == 0 || !g_intersectionLog.is_open())
 		return;
 
-	cv::Point2d p1 = g_videoData.intersection;
-	cv::Point2d p2 = g_videoData.intersection2;
+	// Èë²ÎÖ»¶Á£ºÏÂÃæÒª°´ x ÅÅĞò×ö½»»»£¬ÕâÀï¿½Ò»·İ
+	cv::Point2d p1 = p1In;
+	cv::Point2d p2 = p2In;
 
 	// Ö»ÓĞÁ½¸ö½»µã¶¼ÓĞĞ§Ê±²Å¼ÇÂ¼
 	if (p1.x <= 0 || p1.y <= 0 || p2.x <= 0 || p2.y <= 0)
@@ -1604,19 +1974,23 @@ static void StartIntersectionRecord(CWnd* pWnd, int axis)
 
 	// ½»µã¼ÇÂ¼Ê¹ÓÃÉãÏñÍ·Ö¡£»Í£Ö¹ÊÓÆµÎÄ¼şºÍÆäËûÉãÏñÍ·Ô¤ÀÀ£¬±ÜÃâÕùÓÃÉãÏñÍ·
 	pWnd->KillTimer(14);
-	pWnd->KillTimer(8);
 	g_videoSourceFlag = 0;
 	g_useFrozenFrame = false;
 	g_lastVideoFrame.release();
-	if (!cap.isOpened() && !cap.open(0)) {
+	bool camOpened = true;
+	{
+		std::lock_guard<std::mutex> lk(g_capLock);	// Óë²É¼¯Ïß³Ì´®ĞĞ»¯£¬±ÜÃâÖØ¸´ open
+		if (!cap.isOpened())
+			camOpened = cap.open(0) != 0;
+	}
+	if (!camOpened) {
 		AfxMessageBox(_T("ÎŞ·¨´ò¿ªÉãÏñÍ·£¡"));
 		StopIntersectionRecord();
 		return;
 	}
 
 	// ´ÓĞÂµÄÍ¼Ïñ´¦Àí×´Ì¬¿ªÊ¼£¬ÉãÏñÍ·Ö¡Ã¿ 100 ms ´¦ÀíÒ»´Î
-	g_videoData = ImgData();
-	g_videoTask.Reset();
+	RequestProcessReset();	// ½»ÓÉÍ¼Ïñ´¦ÀíÏß³ÌÇå¿Õ ROI / ½»µã×´Ì¬
 	pWnd->SetTimer(13, 100, nullptr);
 }
 
@@ -1745,7 +2119,6 @@ void CPage1Dlg::OnBnClickedButton21()
 
 	KillTimer(13);
 	KillTimer(14);
-	KillTimer(8);
 	StopIntersectionRecord();
 	if (g_videoFileCap.isOpened())
 		g_videoFileCap.release();
@@ -1762,8 +2135,7 @@ void CPage1Dlg::OnBnClickedButton21()
 	g_useFrozenFrame = false;
 	g_lastVideoFrame.release();
 
-	g_videoData = ImgData();
-	g_videoTask.Reset();
+	RequestProcessReset();	// ½»ÓÉÍ¼Ïñ´¦ÀíÏß³ÌÇå¿Õ ROI / ½»µã×´Ì¬
 
 	// 100 ms ¶¨Ê±Æ÷£ºÃ¿Ãë´¦Àí 10 Ö¡
 	SetTimer(14, 200, nullptr);
@@ -1806,7 +2178,7 @@ bool CPage1Dlg::Hori_Move(double distance, bool enableCamera)
 		QueryPerformanceCounter(&m_lastTime13);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
 	}
 
-	if (enableCamera) camera.SaveFrame();
+	if (enableCamera) CameraRecordSharedFrame();
 
 	LARGE_INTEGER currentTime;
 	QueryPerformanceCounter(&currentTime);
@@ -1866,17 +2238,17 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 		camera.OpenFile(R1.VertOut, R1.TargetVertOut);
 
 		if (distance > 0) {
-			R1.LinearV[Vert] = -1.0; // ÊıÖµ»¬¿éËÙ¶È
+			R1.LinearV[Vert] = -1.0; // ÊúÖ±»¬¿éËÙ¶È
 		}
 		if (distance < 0) {
-			R1.LinearV[Vert] = 1.0; // ÊıÖµ»¬¿éËÙ¶È
+			R1.LinearV[Vert] = 1.0; // ÊúÖ±»¬¿éËÙ¶È
 		}
 		R1.V2PSC();// ÏßËÙ¶È¾ù×ª»»ÎªPSCÊı¾İ
 		Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], R1.PSC[2], R1.PSC[3]);// Ó¦ÓÃËÙ¶È¿ØÖÆ
 		QueryPerformanceCounter(&m_lastTime13);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
 	}
 
-	if (enableCamera) camera.SaveFrame();
+	if (enableCamera) CameraRecordSharedFrame();
 
 	LARGE_INTEGER currentTime;
 	QueryPerformanceCounter(&currentTime);
@@ -2020,11 +2392,12 @@ bool CPage1Dlg::RobotScan(double SetAngle, bool enableCamera, bool kf)
 		QueryPerformanceCounter(&m_lastTime7);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
 	}
 
-	if (enableCamera) camera.SaveFrame();
+	if (enableCamera) CameraRecordSharedFrame();
 
 	//	É¨Ãè»·½ÚÓÃÓÚ¼ÆËãµã×ø±ê
 	cv::Mat frame;
-	cap >> frame;
+	if (!WaitFreshFrame(frame, 1, 500))	// È¡×îĞÂÒ»Ö¡£¬µÈ¼ÛÓÚÔ­À´µÄ cap >> frame
+		return false;
 
 	LARGE_INTEGER currentTime;
 	QueryPerformanceCounter(&currentTime);
@@ -2098,7 +2471,8 @@ int CPage1Dlg::Scan(bool dir)
 	
 		//	É¨Ãè»·½ÚÓÃÓÚ¼ÆËãµã×ø±ê
 		cv::Mat frame;
-		cap >> frame;
+		if (!WaitFreshFrame(frame, 1, 500))	// È¡×îĞÂÒ»Ö¡£¬µÈ¼ÛÓÚÔ­À´µÄ cap >> frame
+			return 0;
 	
 		LARGE_INTEGER currentTime;
 		QueryPerformanceCounter(&currentTime);
@@ -2151,10 +2525,7 @@ void CPage1Dlg::RobotScanAdaptive()
 	switch (R1.scanflag)
 	{
 	case 0:
-		for (int i = 0; i < 10; i++)
-		{
-			for (int i = 0; i < 8; ++i) cap.grab();   // Ö»×¥²»½âÂë£¬×î¿ì
-		}
+		// ¹²ÏíÖ¡Ä£Ê½ÏÂ²»ÔÙÓĞ¶ÓÁĞ»ıÑ¹£¬ÎŞĞèÔÙ¶ªÆú 10*8 Ö¡Çå¿Õ»º³å
 		R1.PosTemp.clear();
 		R1.angles.clear();
 		R1.PosTempKF.clear();
@@ -2530,23 +2901,33 @@ void CPage1Dlg::CalculateAngle(vector<Point2d>& PosTemp, vector<double>& angles)
 double CPage1Dlg::CalculateHori()
 {
 	UpdateData(TRUE);
-	if (!cap.isOpened()) return 0;
-	cv::Mat frame;
-	const int N = 8;	// ¶ªÆúÇ° N Ö¡£¬±£Áô×îĞÂÒ»Ö¡
-	vector<double> sumx, sumx1;
-	for (int i = 0; i < 10; i++)
+	if (!g_captureRunning.load()) return 0;
+	if (!EnsureCaptureReady(5000))
 	{
-		for (int i = 0; i < N; ++i) cap.grab();   // Ö»×¥²»½âÂë£¬×î¿ì
-		if (cap.retrieve(frame) && !frame.empty())
+		ReportCaptureNotReady("CalculateHori");
+		return 0;
+	}
+	std::cout << "CalculateHori ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
+	cv::Mat frame;
+	const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
+	vector<double> sumx, sumx1;
+	for (int i = 0; i < 10; ++i)
+	{
+		if (!WaitSettleFrame(frame, settleMs))
 		{
-			double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
-			sumx.push_back(x_temp);
+			std::cout << "CalculateHori: µÈ´ıĞÂÖ¡³¬Ê±£¬ÖÕÖ¹±¾´ÎÈ¡Ö¡" << std::endl;
+			break;
 		}
-		else {
-			i--;
-		}
+		double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
+		sumx.push_back(x_temp);
+	}
+	if (sumx.size() < 3)
+	{
+		std::cout << "CalculateHori: ÓĞĞ§Ñù±¾²»×ã(" << sumx.size() << ")£¬·µ»Ø 0" << std::endl;
+		return 0;
 	}
 	sumx1 = removeOutliersIQRSmallSample(sumx);
+	if (sumx1.empty()) return 0;
 	double x1 = accumulate(sumx1.begin(), sumx1.end(), 0.0) / sumx1.size();
 	double mm1 = R1.Hori_a*x1 + R1.Hori_b;
 	return mm1;
@@ -2568,25 +2949,34 @@ void CPage1Dlg::OnBnClickedButton16()
 
 double CPage1Dlg::CalculateVerti()
 {
-	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
-	if (!cap.isOpened()) return 0;
-	cv::Mat frame;
-	const int N = 8;	// ¶ªÆúÇ° N Ö¡£¬±£Áô×îĞÂÒ»Ö¡
-	vector<double> sumy, sumy1;
-	for (int i = 0; i < 10; i++)
+	if (!g_captureRunning.load()) return 0;
+	if (!EnsureCaptureReady(5000))
 	{
-		for (int i = 0; i < N; ++i) cap.grab();   // Ö»×¥²»½âÂë£¬×î¿ì
-		if (cap.retrieve(frame) && !frame.empty())
+		ReportCaptureNotReady("CalculateVerti");
+		return 0;
+	}
+	std::cout << "CalculateVerti ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
+	cv::Mat frame;
+	const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
+	vector<double> sumy, sumy1;
+	for (int i = 0; i < 10; ++i)
+	{
+		if (!WaitSettleFrame(frame, settleMs))
 		{
-			double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
-			sumy.push_back(y_temp);
+			std::cout << "CalculateVerti: µÈ´ıĞÂÖ¡³¬Ê±£¬ÖÕÖ¹±¾´ÎÈ¡Ö¡" << std::endl;
+			break;
 		}
-		else {
-			i--;
-		}
+		double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
+		sumy.push_back(y_temp);
+	}
+	if (sumy.size() < 3)
+	{
+		std::cout << "CalculateVerti: ÓĞĞ§Ñù±¾²»×ã(" << sumy.size() << ")£¬·µ»Ø 0" << std::endl;
+		return 0;
 	}
 	sumy1 = removeOutliersIQRSmallSample(sumy);
+	if (sumy1.empty()) return 0;
 	double y1 = accumulate(sumy1.begin(), sumy1.end(), 0.0) / sumy1.size();
 	double mm1 = R1.Verti_a *y1 + R1.Verti_b;
 	return -mm1;

@@ -1,4 +1,5 @@
 #include "file_utils.h"
+#include <iostream>
 #include <afxwin.h>
 #include <atlconv.h>
 
@@ -10,7 +11,7 @@ void FileUtils::OpenFile(string filename, std::ofstream& LogFile)	// std::ofstre
 	LogFile.open(filename, std::ios::app);     // 以“追加”方式打开文件
 	if (!LogFile.is_open()) {                  // 打开失败则提示并返回
 		string err = "无法打开" + filename + "!";
-		AfxMessageBox(CString(err.c_str()));   // 将错误信息转为CString后弹出提示框
+		std::cout << err << std::endl;	// 不弹框：这里运行在定时器里，弹框会阻塞 UI
 		return;
 	}
 

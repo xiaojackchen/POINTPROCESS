@@ -57,10 +57,6 @@ private:
 	LARGE_INTEGER m_frequency;   // 计时器频率
 	LARGE_INTEGER m_lastTime4;   // 定时器4的上次触发时间
 
-
-	//新增部分
-	std::ofstream SampleLogFile;  // 采样数据记录文件
-    
     // 添加函数声明	
 	void StartLineSequence(double distance);
 	bool Hori_Move(double distance, bool enableCamera = false);
@@ -91,7 +87,6 @@ public:
 	afx_msg void OnBnClickedButton9();
 	double selfrotateangle;		//控件IDC_EDIT8 (Edit Control)对应的变量，绕中心旋转角度
 	afx_msg void OnBnClickedButton11();
-	afx_msg void OnBnClickedButton12();
 	afx_msg void OnBnClickedButton13();
 	double horitemp;	//控件IDC_EDIT9 (Edit Control)对应的变量	
 	double vertitemp;	//控件IDC_EDIT10 (Edit Control)对应的变量

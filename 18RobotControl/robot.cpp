@@ -49,7 +49,7 @@ void Robot::Init() {
 
 	TargetAngleOut = 0.0;
 	AngleOut = 0.0;
-	TargetVertOutInitial = 20.0;  // 竖直滑块从下位限位回缩的目标距离 35mm
+	TargetVertOutInitial = 25.0;  // 竖直滑块从下位限位回缩的目标距离 30mm
 	TargetHoriOutInitial = 30.0; // 水平滑块从后限位伸出的目标距离 30mm
 	SetAngle = 0.0;
 	SetHoriDis = 0.0;

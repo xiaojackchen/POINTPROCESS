@@ -9,7 +9,8 @@ class Camera {
 public:
 	Camera();	//	构造函数
 	void OpenFile(double start, double end);	//	打开文件
-	void SaveFrame();	//	保存一帧图片
+	void SaveFrame();	// 保存一帧图片（不再使用：摄像头已由采集线程独占）
+	void SaveFrame(const cv::Mat& frame);	// 用外部传入的帧写视频（采集线程的共享帧）
 	void CloseFile();	// 关闭文件
 	void NewName(double end);
 
