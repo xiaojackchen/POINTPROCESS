@@ -172,7 +172,7 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
         }
     }
 	if (!data.roi_region.empty()) {
-		//cv::imshow("gloabl", data.global_skeleton);
+		//cv::imshow("global", data.global_skeleton);
 	}
 }
 

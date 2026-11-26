@@ -29,10 +29,10 @@ public:
     std::vector<cv::Vec4f> final_lines1, final_lines2;
     // img_lines.h的成员变量
     std::vector<cv::Point2d> intersectionPoints, intersectionPoints1, intersectionPoints2, current_interPoint, previous_interPoint;
-    Vec4i vertical_line, incline_line;
+    Vec4i inclined_line, vertical_line;
     LineEquation lineEquation_vertical, lineEquation_incline;
     // 第二组直线：86 度和 -75 度，用于计算第二个交点
-    Vec4i vertical_line2, incline_line2;
+    Vec4i inclined_line2, vertical_line2;
     LineEquation lineEquation_vertical2, lineEquation_incline2;
     cv::Point2d intersection2;
     // 两个交点各自在上一帧的有效值，用于单点异常回退（clear() 不会重置）

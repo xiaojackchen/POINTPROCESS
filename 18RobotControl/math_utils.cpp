@@ -1,6 +1,28 @@
 #include "math_utils.h"
 #include <numeric>
 #include <random>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+
+// cv::format 返回的临时 std::string 由 OpenCV DLL(动态 CRT)分配，
+// 却在本程序(静态 MFC/CRT)里析构，触发 __acrt_first_block == header 堆断言。
+// 所有绘图文字统一在 exe 侧格式化。
+static std::string fmtLocal(const char* format, ...)
+{
+    char buf[256];
+    va_list args;
+    va_start(args, format);
+    vsnprintf_s(buf, sizeof(buf), _TRUNCATE, format, args);
+    va_end(args);
+    return std::string(buf);
+}
+
+// 拟合绘图开关：打开后 LinearFit 结束时显示拟合图，并存到程序目录的 fit_vert.png / fit_hori.png。
+// 绘图文字必须用 exe 侧的 fmtLocal()，不要用 cv::format()——后者返回的临时 std::string
+// 由 OpenCV DLL(动态 CRT)分配、在本程序(静态 MFC/CRT)里析构，会触发 __acrt_first_block == header。
+// 如果不需要看图，改成 false 即可（不弹窗、也不存图）。
+static bool g_plotFitEnabled = true;
 
 
 int simpleTrendDetection1(const std::vector<double>& data)
@@ -151,16 +173,35 @@ Trend judgeTrend(const vector<double>& v)
 	return T_OTHER;              // 多次拐点
 }
 
+// 把映射结果夹到安全范围后再转 int。
+// 跨度为 0（数据全等）或含 NaN 时，直接转 int 会得到 INT_MIN；
+// 随后 cv::putText / cv::line 内部的裁剪判断会整数溢出，写穿 img 缓冲区，
+// 破坏相邻堆块的头，最终表现为退出时 "__acrt_first_block == header" 断言。
+static int mapRoundSafe(double v, int limit)
+{
+	if (!std::isfinite(v)) return 0;
+	if (v < -static_cast<double>(limit)) return -limit;
+	if (v > static_cast<double>(limit)) return limit;
+	return static_cast<int>(v + (v >= 0.0 ? 0.5 : -0.5));
+}
+
 // 辅助：把 double 值线性映射到图像行列
 cv::Point2d mapToImg(double x, double y, double xMin, double xMax, double yMin, double yMax, int W, int H)
 {
-	int u = static_cast<int>((x - xMin) / (xMax - xMin) * (W - 1) + 0.5);
-	int v = static_cast<int>((yMax - y) / (yMax - yMin) * (H - 1) + 0.5);
-	return cv::Point2d(u, v);
+	const double spanX = xMax - xMin;
+	const double spanY = yMax - yMin;
+	double u = 0.5 * (W - 1);	// 跨度为 0 时落在画布中线，避免除零
+	double v = 0.5 * (H - 1);
+	if (std::isfinite(spanX) && std::fabs(spanX) > 1e-12)
+		u = (x - xMin) / spanX * (W - 1) + 0.5;
+	if (std::isfinite(spanY) && std::fabs(spanY) > 1e-12)
+		v = (yMax - y) / spanY * (H - 1) + 0.5;
+	return cv::Point2d(mapRoundSafe(u, W * 10), mapRoundSafe(v, H * 10));
 }
 
 void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, char which, int W, int H)
 {
+	if (!g_plotFitEnabled) return;
 	if (points.empty()) return;
 
 	/* 1. 准备数据：根据 which 决定用 x 还是 y */
@@ -179,6 +220,8 @@ void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, c
 	auto mmY = std::minmax_element(val.begin(), val.end());
 	double dx = *mmX.second - *mmX.first;
 	double dy = *mmY.second - *mmY.first;
+	if (!(dx > 1e-9)) dx = 1.0;		// 跨度退化（全等值/NaN）时撑开，避免映射除零
+	if (!(dy > 1e-9)) dy = std::max(1.0, std::fabs(*mmY.first) * 0.01);
 	double xMin = *mmX.first - 0.05 * dx;
 	double xMax = *mmX.second + 0.05 * dx;
 	double yMin = *mmY.first - 0.05 * dy;
@@ -208,7 +251,7 @@ void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, c
 
 		// 绘制刻度值
 		cv::putText(img,
-			cv::format("%.2f", xValue),
+			fmtLocal("%.2f", xValue),
 			cv::Point(tickPos.x - 15, H - 20),
 			cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 0, 0), 1);
 	}
@@ -226,7 +269,7 @@ void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, c
 
 		// 绘制刻度值
 		cv::putText(img,
-			cv::format("%.2f", yValue),
+			fmtLocal("%.2f", yValue),
 			cv::Point(10, tickPos.y + 5),
 			cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 0, 0), 1);
 	}
@@ -253,7 +296,7 @@ void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, c
 	cv::Point2d p = mapToImg(coeff.index, coeff.value, xMin, xMax, yMin, yMax, W, H);
 	cv::circle(img, p, 4, cv::Scalar(0, 255, 0), -1);
 	cv::putText(img,
-		cv::format("Pole: (%.2f, %.2f)", coeff.index, coeff.value),
+		fmtLocal("Pole: (%.2f, %.2f)", coeff.index, coeff.value),
 		cv::Point2d(p.x - 60, p.y - 40),
 		cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 0, 0), 1);
 
@@ -261,7 +304,7 @@ void plotSequence(const std::vector<cv::Point2d>& points, const coeffs& coeff, c
 	cv::putText(img, "index", cv::Point(W - 60, H - 10), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
 	cv::putText(img, string(1, which), cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
 	cv::putText(img,
-		cv::format("fit: %c=%f*i^2+%f*i+%f", which, a, b, c),
+		fmtLocal("fit: %c=%f*i^2+%f*i+%f", which, a, b, c),
 		cv::Point(50, 30), cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 0, 0), 1);
 
 	/* 9. 显示 */
@@ -664,6 +707,7 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 	const std::string& title,
 	int W, int H)
 {
+	if (!g_plotFitEnabled) return;
 	if (xData.empty() || yData.empty() || xData.size() != yData.size()) {
 		cout << "错误: 数据为空或长度不一致!" << endl;
 		return;
@@ -675,11 +719,22 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 		points.push_back(cv::Point2d(xData[i], yData[i]));
 	}
 
+	// 数据必须是有限值，NaN/Inf 画不出来且会把坐标算成 INT_MIN
+	for (size_t i = 0; i < xData.size(); ++i) {
+		if (!std::isfinite(xData[i]) || !std::isfinite(yData[i])) {
+			cout << "plotLinearFit(" << title << "): 数据含 NaN/Inf，跳过绘制" << endl;
+			return;
+		}
+	}
+
 	// 计算数据范围（复用plotSequence的逻辑）
 	auto mmX = std::minmax_element(xData.begin(), xData.end());
 	auto mmY = std::minmax_element(yData.begin(), yData.end());
 	double dx = *mmX.second - *mmX.first;
 	double dy = *mmY.second - *mmY.first;
+	// 标定时测量值可能 10 次完全相同（跨度 0），必须撑开，否则 xMin==xMax 映射除零
+	if (!(dx > 1e-9)) dx = std::max(1.0, std::fabs(*mmX.first) * 0.01);
+	if (!(dy > 1e-9)) dy = std::max(1.0, std::fabs(*mmY.first) * 0.01);
 	double xMin = *mmX.first - 0.05 * dx;
 	double xMax = *mmX.second + 0.05 * dx;
 	double yMin = *mmY.first - 0.05 * dy;
@@ -702,7 +757,7 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 		cv::Point2d tickPos = mapToImg(xValue, yMin, xMin, xMax, yMin, yMax, W, H);
 		cv::line(img, cv::Point(tickPos.x, H - 40), cv::Point(tickPos.x, H - 40 + tickLength),
 			cv::Scalar(0, 0, 0), 1);
-		cv::putText(img, cv::format("%.2f", xValue), cv::Point(tickPos.x - 15, H - 20),
+		cv::putText(img, fmtLocal("%.2f", xValue), cv::Point(tickPos.x - 15, H - 20),
 			cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 0, 0), 1);
 	}
 
@@ -712,7 +767,7 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 		cv::Point2d tickPos = mapToImg(xMin, yValue, xMin, xMax, yMin, yMax, W, H);
 		cv::line(img, cv::Point(40, tickPos.y), cv::Point(40 - tickLength, tickPos.y),
 			cv::Scalar(0, 0, 0), 1);
-		cv::putText(img, cv::format("%.2f", yValue), cv::Point(10, tickPos.y + 5),
+		cv::putText(img, fmtLocal("%.2f", yValue), cv::Point(10, tickPos.y + 5),
 			cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 0, 0), 1);
 	}
 
@@ -751,11 +806,11 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 	cv::putText(img, title, cv::Point(50, 30),
 		cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
 
-	std::string equation = cv::format("y = %.4fx + %.4f", a, b);
+	std::string equation = fmtLocal("y = %.4fx + %.4f", a, b);
 	cv::putText(img, equation, cv::Point(50, 50),
 		cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(255, 0, 0), 1);
 
-	std::string r2Text = cv::format("R? = %.4f", rSquared);
+	std::string r2Text = fmtLocal("R? = %.4f", rSquared);
 	cv::putText(img, r2Text, cv::Point(50, 70),
 		cv::FONT_HERSHEY_SIMPLEX, 0.4, cv::Scalar(0, 100, 0), 1);
 
@@ -765,6 +820,20 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 	cv::putText(img, "Y", cv::Point(10, 20),
 		cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
 
-	// 显示图像
-	//cv::imshow(title, img);
+	// 保存图片到进程当前目录（保底，随时可打开查看）
+	{
+		std::string fname = (title == "Verti Fit") ? "fit_vert.png" : "fit_hori.png";
+		cv::imwrite(fname, img);
+	}
+	// 显示图像：必须 waitKey 才刷新窗口；静态守卫防止 OnTimer 重入
+	{
+		static bool s_inPlot = false;
+		if (!s_inPlot)
+		{
+			s_inPlot = true;
+			cv::imshow(title, img);
+			cv::waitKey(1);
+			s_inPlot = false;
+		}
+	}
 }

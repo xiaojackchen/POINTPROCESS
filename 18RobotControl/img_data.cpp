@@ -47,12 +47,12 @@ void ImgData::clear(){
     skeleton = cv::Mat();
     global_skeleton = cv::Mat();
     input_roicolor = cv::Mat();
+    inclined_line = cv::Vec4i();
     vertical_line = cv::Vec4i();
-    incline_line = cv::Vec4i();
     lineEquation_vertical = LineEquation();
     lineEquation_incline = LineEquation();
+    inclined_line2 = cv::Vec4i();
     vertical_line2 = cv::Vec4i();
-    incline_line2 = cv::Vec4i();
     lineEquation_vertical2 = LineEquation();
     lineEquation_incline2 = LineEquation();
     intersection2 = cv::Point2d();

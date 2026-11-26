@@ -101,7 +101,7 @@ public:	// 以下是后来添加的
 	double Hori_a;	//	水平拟合系数 y=ax+b，其中x是点的x坐标，y是距离
 	double Hori_b;
 	double Verti_a;
-	double Verti_b;	//	竖直拟合系数 y=ax+b，其中x是点的y坐标，y是距离
+	double Verti_b;	//	竖直拟合系数 y=ax+b，其中x是75°直线与y=480交点的横坐标，y是距离
 	enum State
 	{ 
 		ScanTurnFlag,

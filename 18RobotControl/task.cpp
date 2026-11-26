@@ -29,29 +29,29 @@ bool ImgTask::findHoughIntersections(ImgData& data)
     img_lines lines;
     data.intersection = Point2d();
     data.intersection2 = Point2d();
+    data.inclined_line = Vec4i();
     data.vertical_line = Vec4i();
-    data.incline_line = Vec4i();
+    data.inclined_line2 = Vec4i();
     data.vertical_line2 = Vec4i();
-    data.incline_line2 = Vec4i();
 
     // 1. 找两条 87 度左右的近垂直线：函数内部已按平均距离分好组，[0] 远组、[1] 近组（均为组内最长）
     vector<Vec4i> nearVertical;
     lines.findTargetLinesByAngle(data.long_lines, 87.0, nearVertical, 2);
 
     // 2. 75 / -75 度直线：找法不变
-    const bool has75 = lines.findTargetLines(data.long_lines, 75.0, data.vertical_line);
-    const bool hasNeg75 = lines.findTargetLines(data.long_lines, -75.0, data.vertical_line2);
+    const bool has75 = lines.findTargetLines(data.long_lines, 75.0, data.inclined_line);
+    const bool hasNeg75 = lines.findTargetLines(data.long_lines, -75.0, data.inclined_line2);
 
     bool pair1 = false;
     bool pair2 = false;
     if (nearVertical.size() >= 2 && has75 && hasNeg75) {
         // 3. 远的配 75 度，近的配 -75 度，直接用现成顺序
-        data.incline_line = nearVertical[0];        // 距离最大
-        pair1 = lines.calculateIntersectionHough(data.vertical_line, data.incline_line,
+        data.vertical_line = nearVertical[0];        // 距离最大
+        pair1 = lines.calculateIntersectionHough(data.inclined_line, data.vertical_line,
             data.intersection, data.lineEquation_vertical, data.lineEquation_incline);
 
-        data.incline_line2 = nearVertical[1];       // 距离最小
-        pair2 = lines.calculateIntersectionHough(data.vertical_line2, data.incline_line2,
+        data.vertical_line2 = nearVertical[1];       // 距离最小
+        pair2 = lines.calculateIntersectionHough(data.inclined_line2, data.vertical_line2,
             data.intersection2, data.lineEquation_vertical2, data.lineEquation_incline2);
     }
 
@@ -99,8 +99,8 @@ static void setFinalLines(vector<Vec4f>& dst, const Vec4f& nearVertical, const V
 // 用当前 Hough 结果填两个交点的直线（精修成功的位置随后会被拟合结果覆盖）
 static void fillFinalLinesFromHough(ImgData& data)
 {
-    setFinalLines(data.final_lines1, houghToFitLine(data.vertical_line),  houghToFitLine(data.incline_line));
-    setFinalLines(data.final_lines2, houghToFitLine(data.vertical_line2), houghToFitLine(data.incline_line2));
+    setFinalLines(data.final_lines1, houghToFitLine(data.inclined_line),  houghToFitLine(data.vertical_line));
+    setFinalLines(data.final_lines2, houghToFitLine(data.inclined_line2), houghToFitLine(data.vertical_line2));
 }
 
 // 首帧：整帧预处理后检测两组直线，求两个交点（原单点版本的 firstFrameProcess，改成两个点）
@@ -120,8 +120,8 @@ bool ImgTask::firstFrameProcess(ImgData& data)//处理彩色图像
 
     // 两个交点分别保存并可视化，drawHoughPoint 内部只收落在图像内的点
     data.current_interPoint.clear();
-    lines.drawHoughPoint(data.inputcolor, data.intersection, data.vertical_line, data.incline_line, data.current_interPoint);
-    lines.drawHoughPoint(data.inputcolor, data.intersection2, data.vertical_line2, data.incline_line2, data.current_interPoint);
+    lines.drawHoughPoint(data.inputcolor, data.intersection, data.inclined_line, data.vertical_line, data.current_interPoint);
+    lines.drawHoughPoint(data.inputcolor, data.intersection2, data.inclined_line2, data.vertical_line2, data.current_interPoint);
     if (!data.current_interPoint.empty()) {
         data.previous_interPoint = data.current_interPoint;
     }
@@ -142,8 +142,8 @@ bool ImgTask::FrameProcess(ImgData& data)
     fillFinalLinesFromHough(data);   // 兜底路径同样只有 Hough 结果
 
     data.current_interPoint.clear();
-    lines.drawHoughPoint(data.inputcolor, data.intersection, data.vertical_line, data.incline_line, data.current_interPoint);
-    lines.drawHoughPoint(data.inputcolor, data.intersection2, data.vertical_line2, data.incline_line2, data.current_interPoint);
+    lines.drawHoughPoint(data.inputcolor, data.intersection, data.inclined_line, data.vertical_line, data.current_interPoint);
+    lines.drawHoughPoint(data.inputcolor, data.intersection2, data.inclined_line2, data.vertical_line2, data.current_interPoint);
     if (!data.current_interPoint.empty()) {
         data.previous_interPoint = data.current_interPoint;
     }

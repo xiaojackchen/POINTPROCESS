@@ -48,6 +48,8 @@ static int g_captureFailCount = 0;
 static cv::VideoCapture g_videoFileCap;  // 视频文件播放使用的采集对象
 static int g_videoSourceFlag = 0;  // 0: 摄像头，1: 视频文件
 static std::string g_videoFilePath;  // 已加载的视频文件路径
+static std::atomic<bool> g_showVertHoughLine(false);	// 调试按钮：在预览画面上叠加 75° Hough 直线
+static std::atomic<bool> g_caliVertHoughOverlay(false);	// 竖直标定期间自动叠加同一条线
 
 static cv::Mat g_lastVideoFrame;      // 最近一次读到的视频帧（急停后供直线方程显示使用）
 static bool g_useFrozenFrame = false; // true 表示使用急停瞬间缓存的那一帧
@@ -253,6 +255,8 @@ static std::mutex             g_procJobLock;
 static cv::Mat                g_procJobFrame;			// 待处理帧（单槽）
 static std::atomic<long long> g_procGen(0);			// 识别代号：每次重置 +1，用来丢弃旧代号的过期结果
 static long long              g_procJobGen = 0;		// 当前待处理帧属于哪一代
+static std::atomic<long long> g_procJobSeq(0);		// 提交序号：每投递一帧 +1
+static long long              g_procJobId = 0;		// 信箱里这一帧的提交序号
 static std::atomic<bool>      g_procJobPending(false);	// 信箱里有未处理帧
 static std::atomic<bool>      g_procResetRequest(false);	// 请求清空识别状态
 static std::atomic<bool>      g_procRunning(false);
@@ -263,8 +267,35 @@ static std::mutex             g_procResultLock;
 static cv::Mat                g_procDisplay;			// 已叠好 ROI / P1 / P2 的显示图
 static cv::Point2d            g_procP1(0, 0);
 static cv::Point2d            g_procP2(0, 0);
+static double                 g_procX75 = 0.0;		// 75 度直线与 y=480 的交点 x（竖直标定/竖直初始）
+static bool                   g_procX75Valid = false;
 static long long              g_procResultSeq = 0;		// 每出一个结果 +1
 static long long              g_procTakenSeq = 0;		// UI 已经取到第几个结果
+static long long              g_procResultJobId = 0;		// 已发布结果对应的提交序号
+
+// 竖直标定/竖直初始的采样量：75 度直线与水平参考线 y = kVertSampleY 的交点横坐标。
+// data.inclined_line 是 findTargetLines(..., 75.0, ...) 选出的 75° Hough 线段；
+// data.vertical_line 是 87° 近垂直线，两者不要混用。直线未检出或无唯一交点时返回 false。
+static const double kVertSampleY = 480.0;
+
+static bool Get75DegXAtY(const ImgData& data, double y, double& x)
+{
+	cv::Vec4i seg = data.inclined_line;	// (x1,y1,x2,y2)
+	if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+		return false;
+
+	img_lines lines;
+	LineEquation eq = lines.getLineEquation(seg);	// 模板参数是非 const 引用，先拷一份
+	if (eq.is_vertical) {	// 75 度线正常不会是垂直线，保留兜底
+		x = eq.x0;
+		return true;
+	}
+	if (std::fabs(eq.a) < 1e-6)	// 与 y=const 平行，无唯一交点
+		return false;
+
+	x = (y - eq.b) / eq.a;	// y = a*x + b
+	return std::isfinite(x);
+}
 
 static void RequestProcessReset()
 {
@@ -273,15 +304,17 @@ static void RequestProcessReset()
 }
 
 // UI 线程调用：投递一帧，不等结果也不阻塞；处理不过来就覆盖旧帧
-static void SubmitProcessFrame(const cv::Mat& frame)
+static long long SubmitProcessFrame(const cv::Mat& frame)
 {
-	if (frame.empty()) return;
+	if (frame.empty()) return 0;	// 空帧不投递，返回 0 表示没有排队
 	std::lock_guard<std::mutex> lk(g_procJobLock);
 	if (g_procJobPending.load(std::memory_order_relaxed))
 		g_procDropCount.fetch_add(1, std::memory_order_relaxed);
 	g_procJobGen = g_procGen.load(std::memory_order_acquire);	// 记下这帧属于哪一代
+	g_procJobId = g_procJobSeq.fetch_add(1, std::memory_order_acq_rel) + 1;	// 这一帧的提交序号
 	frame.copyTo(g_procJobFrame);	// 深拷贝：采集线程会复用缓冲
 	g_procJobPending.store(true, std::memory_order_release);
+	return g_procJobId;
 }
 
 // UI 线程调用：取最新结果；没有新结果返回 false，调用方直接跳过本次贴图
@@ -295,6 +328,46 @@ static bool TakeProcessResult(cv::Mat& display, cv::Point2d& p1, cv::Point2d& p2
 	p1 = g_procP1;
 	p2 = g_procP2;
 	return true;
+}
+
+// 需要「点」而不只是「图」的场合（标定取点）用这个：
+// 投递自己的那一帧 -> 等图像处理线程算到它（或更新的帧）-> 取交点。
+// 好处是 calc 用的是和实时预览同一个 g_videoTask（ROI 已锁定、历史点连续），
+// 不会像另起一个 task 那样两套状态各跑各的、读数互相漂移。
+// jobId 为 SubmitProcessFrame 的返回值；被更新的帧覆盖也算成功（那帧更新，不影响标定）。
+// displayOut 非空时把这一帧的显示图（已画好 ROI / 交点）一并带出，标定期间由标定自己贴图。
+static bool WaitProcessIntersection(long long jobId, cv::Point2d& p1, cv::Point2d& p2,
+                                    DWORD timeoutMs = 2000, cv::Mat* displayOut = nullptr,
+                                    double* x75Out = nullptr, bool* x75ValidOut = nullptr)
+{
+	if (jobId <= 0) return false;
+	const DWORD t0 = GetTickCount();
+	for (;;)
+	{
+		{
+			std::lock_guard<std::mutex> rk(g_procResultLock);
+			if (g_procResultJobId >= jobId)
+			{
+				p1 = g_procP1;
+				p2 = g_procP2;
+				if (x75Out) *x75Out = g_procX75;
+				if (x75ValidOut) *x75ValidOut = g_procX75Valid;
+				if (displayOut)
+				{
+					g_procDisplay.copyTo(*displayOut);
+					g_procTakenSeq = g_procResultSeq;	// 这张图由标定贴出去了，别让 timer13 再贴一遍
+				}
+				return true;
+			}
+		}
+		if (!g_procRunning.load(std::memory_order_acquire)) return false;
+		if (GetTickCount() - t0 >= timeoutMs)
+		{
+			std::cout << "WaitProcessIntersection: 等待识别结果超时(jobId=" << jobId << ")" << std::endl;
+			return false;
+		}
+		Sleep(1);
+	}
 }
 
 // 工作线程主体：所有图像计算都在这里，算完只交接结果
@@ -313,17 +386,21 @@ static void ProcThreadProc()
 			g_procDisplay.release();
 			g_procP1 = cv::Point2d(0, 0);
 			g_procP2 = cv::Point2d(0, 0);
+			g_procX75 = 0.0;
+			g_procX75Valid = false;
 			++g_procResultSeq;			// 让 UI 丢掉重置之前的旧图
 		}
 
 		cv::Mat frame;
 		long long jobGen = 0;
+		long long jobId = 0;
 		{
 			std::lock_guard<std::mutex> lk(g_procJobLock);
 			if (g_procJobPending.load(std::memory_order_acquire) && !g_procJobFrame.empty())
 			{
 				frame = g_procJobFrame;
 				jobGen = g_procJobGen;
+				jobId = g_procJobId;
 				g_procJobPending.store(false, std::memory_order_release);
 			}
 		}
@@ -356,10 +433,16 @@ static void ProcThreadProc()
 		if (jobGen != g_procGen.load(std::memory_order_acquire))
 			continue;
 
+		double x75 = 0.0;
+		const bool x75_valid = Get75DegXAtY(g_videoData, kVertSampleY, x75);
+
 		std::lock_guard<std::mutex> rk(g_procResultLock);
 		g_procDisplay = display;
 		g_procP1 = g_videoData.intersection;
 		g_procP2 = g_videoData.intersection2;
+		g_procX75 = x75;
+		g_procX75Valid = x75_valid;
+		g_procResultJobId = jobId;	// 结果与提交序号配对，供标定这类「要等自己那帧」的调用方使用
 		++g_procResultSeq;
 	}
 }
@@ -375,6 +458,29 @@ static void StopProcessThread()
 	if (!g_procRunning.exchange(false)) return;	// 没在跑
 	if (g_procThread.joinable())
 		g_procThread.join();	// 等当前这一帧算完再退出
+}
+
+// ---------------------------------------------------------------------------
+// 标定期间「独占」预览定时器 13
+// 标定自己会投帧（见 CalibrateVerti），timer13 同时开着两路会抢同一个信箱，
+// 结果槽里的图也会被预览帧顶掉。所以标定开始时停掉 timer13，由标定自己贴图，
+// 结束时恢复；只恢复「本来在跑」的，用户没开预览时不替他开。
+// ---------------------------------------------------------------------------
+static UINT g_previewTimerMs = 200;			// 预览定时器当前周期，SetTimer(13) 的两处同步更新
+static bool g_previewResumePending = false;	// 标定停掉了预览，结束后需要恢复
+
+static void PausePreviewTimer(CWnd* pWnd)
+{
+	if (!pWnd) return;
+	if (pWnd->KillTimer(13))
+		g_previewResumePending = true;	// KillTimer 返回非 0 说明本来就有定时器
+}
+
+static void ResumePreviewTimer(CWnd* pWnd)
+{
+	if (!pWnd || !g_previewResumePending) return;
+	g_previewResumePending = false;
+	pWnd->SetTimer(13, g_previewTimerMs, nullptr);	// 按原周期恢复
 }
 
 // 水平/竖直按钮的交点记录状态
@@ -637,6 +743,7 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_EN_CHANGE(IDC_EDIT9, &CPage1Dlg::OnEnChangeEdit9)
 	ON_BN_CLICKED(IDC_CHECK_LIMIT_TEST, &CPage1Dlg::OnBnClickedCheckLimitTest)
 	ON_BN_CLICKED(IDC_BUTTON_VERT_TEST, &CPage1Dlg::OnBnClickedButtonVertTest)
+	ON_BN_CLICKED(IDC_BUTTON_HOUGH_LINE, &CPage1Dlg::OnBnClickedButtonHoughLine)
 END_MESSAGE_MAP()
 // 日志写入接口
 bool WriteToLogEnd(const CString& filePath, const CString& message){
@@ -833,6 +940,7 @@ void CPage1Dlg::Rotate() {
 //急停
 void CPage1Dlg::OnBnClickedButton3(){
 	Port1.MotorCtrl(0, 0, 0, 0);  // 所有电机速度为0
+	g_caliVertHoughOverlay.store(false);
 	KillTimer(1);
 	KillTimer(2);
 	KillTimer(3);
@@ -845,6 +953,7 @@ void CPage1Dlg::OnBnClickedButton3(){
 	KillTimer(11);
 	KillTimer(12);
 	KillTimer(13);
+	g_previewResumePending = false;	// 急停是用户主动停止：标定收尾时不要把预览再打开
 	KillTimer(14);
 	KillTimer(15);                                  // 限位测试监视一并停止
 	CheckDlgButton(IDC_CHECK_LIMIT_TEST, BST_UNCHECKED);
@@ -1040,6 +1149,51 @@ bool captureFrameWithDistance(int frameCount, double distance, double& timestamp
 	UsLogWrite(dat, num);
 	return true;
 }
+// 调试用：把竖直标定使用的 75° Hough 直线（data.inclined_line）画到画面上，
+// 并标出它与参考行 y=kVertSampleY（图像底边）的交点横坐标。
+static void DrawVertCalibHoughLine(cv::Mat& img, const ImgData& data)
+{
+	const cv::Vec4i& seg = data.inclined_line;
+	if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0) {
+		cv::putText(img, "No 75deg Hough line", cv::Point(8, 24),
+			cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
+		return;
+	}
+
+	// 实际检出的 75° 线段
+	cv::line(img, cv::Point(seg[0], seg[1]), cv::Point(seg[2], seg[3]),
+		cv::Scalar(255, 0, 0), 2, cv::LINE_AA);	// BGR 蓝
+	cv::putText(img, "75deg Hough", cv::Point(seg[0] + 6, seg[1] - 6),
+		cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 0, 0), 1, cv::LINE_AA);
+
+	// 延长线：便于看清它和底边的交点
+	cv::Vec4i segCopy = seg;
+	img_lines lines;
+	LineEquation eq = lines.getLineEquation(segCopy);
+	if (!eq.is_vertical && std::fabs(eq.a) > 1e-6) {
+		const int yTop = 0, yBot = img.rows - 1;
+		cv::Point pTop(cvRound((yTop - eq.b) / eq.a), yTop);
+		cv::Point pBot(cvRound((yBot - eq.b) / eq.a), yBot);
+		cv::line(img, pTop, pBot, cv::Scalar(0, 165, 255), 1, cv::LINE_AA);
+	}
+
+	// 参考行 + 交点：y=480 在图像底边之外，画在最后一行并注明
+	const int yRefRow = img.rows - 1;
+	cv::line(img, cv::Point(0, yRefRow), cv::Point(img.cols - 1, yRefRow),
+		cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+
+	double x75 = 0.0;
+	if (Get75DegXAtY(data, kVertSampleY, x75) &&
+		x75 > -img.cols && x75 < 2.0 * img.cols) {
+		const cv::Point pt(cvRound(x75), yRefRow);
+		cv::circle(img, pt, 5, cv::Scalar(0, 255, 255), 2, cv::LINE_AA);
+		char text[64];
+		std::snprintf(text, sizeof(text), "x@y=480 = %.2f", x75);
+		cv::putText(img, text, cv::Point(8, yRefRow - 8),
+			cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
+	}
+}
+
 // 在图像上标记两个交点，并画出跟踪 ROI 条带与每个交点最终对应的两条直线
 // P1：-86 度与 75 度直线的交点；P2：86 度与 -75 度直线的交点
 static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
@@ -1088,6 +1242,10 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 		cv::putText(img, text2, pt2 + cv::Point(8, -8), cv::FONT_HERSHEY_SIMPLEX,
 			0.5, cv::Scalar(255, 0, 255), 1, cv::LINE_AA);
 	}
+
+	if (g_showVertHoughLine.load(std::memory_order_relaxed) ||
+	    g_caliVertHoughOverlay.load(std::memory_order_relaxed))
+		DrawVertCalibHoughLine(img, data);
 }
 
 // 把 cv::Mat 按比例居中绘制到 MFC 的图片控件上
@@ -1402,11 +1560,12 @@ void CPage1Dlg::OnBnClickedButton8()
 }
 
 vector<double> sumx, sumx_rmv, pointx, horidis;
-vector<double> sumy, sumy_rmv, pointy, vertidis, a, b;
+vector<double> sumy, sumy_rmv, pointy, vertidis, a, b;	// sumy: 竖直标定采样（75°线在 y=480 的 x）
 void CPage1Dlg::OnBnClickedButton9()	// 水平标定
 {
 	// TODO: 在此添加控件通知处理程序代码
 	R1.califlag = 1;	//	水平标定标志，定时器5里用于判定执行水平还是竖直标定
+	g_caliVertHoughOverlay.store(false);
 	R1.Hcaliflag = 0;
 	R1.calicnt = 0;
 	sumx.clear();		//	清空数据
@@ -1534,6 +1693,7 @@ void CPage1Dlg::OnBnClickedButton18()	//	竖直标定
 	// TODO: 在此添加控件通知处理程序代码
 	R1.califlag = 2;
 	R1.Vcaliflag = 0;
+	g_caliVertHoughOverlay.store(true);	// 竖直标定期间自动显示 75° Hough 直线
 	R1.calicnt = 0;
 	sumy.clear();
 	sumy_rmv.clear();
@@ -1541,7 +1701,9 @@ void CPage1Dlg::OnBnClickedButton18()	//	竖直标定
 	//vertidis.clear();
 	R1.VertiDis.clear();
 	R1.VertiPoints.clear();
-	R1.VertOut = 30.0;
+	R1.VertOut = 25.0;
+	// 标定开始先停预览；case 0 取样本期间独占定时器 13，竖直移动阶段会恢复预览以便实时显示
+	PausePreviewTimer(this);
 	SetTimer(5, 1000, nullptr);	//定时器5执行标定程序
 }
 
@@ -1551,13 +1713,15 @@ void CPage1Dlg::CalibrateVerti()
 	{
 	case 0:
 	{
-		if (!g_captureRunning.load()) return;
+		if (!g_captureRunning.load()) { ResumePreviewTimer(this); return; }	// 采集没在跑，别占着预览
 		if (!EnsureCaptureReady(3000))	// 相机刚打开还没出首帧时，等下一轮 timer5 重试
 		{
 			ReportCaptureNotReady("CalibrateVerti");
 			if (++g_caliWaitRetry <= 3) return;	// 约 12 秒仍无首帧就提示，不要无限等
 			g_caliWaitRetry = 0;
 			std::cout << "CalibrateVerti: 连续多次采集未就绪，终止本次竖直标定" << std::endl;
+			ResumePreviewTimer(this);	// 中止也要把预览还回去
+			g_caliVertHoughOverlay.store(false);
 			KillTimer(5);
 			R1.califlag = 0;
 			R1.Vcaliflag = 0;
@@ -1565,6 +1729,7 @@ void CPage1Dlg::CalibrateVerti()
 			return;
 		}
 		g_caliWaitRetry = 0;
+		PausePreviewTimer(this);	// 取样本阶段独占预览定时器，避免和标定抢帧
 		cv::Mat frame;
 		const DWORD settleMs = 150;	// 每次取帧前等待固定时长，与帧率解耦（原 8 帧@30fps约267ms）
 		Log.OpenFile("VERTICALIBRATE", Log.VertiCalibrateFile);
@@ -1577,15 +1742,39 @@ void CPage1Dlg::CalibrateVerti()
 				Log.VertiCalibrateFile << "wait fresh frame timeout, abort" << "\n";
 				break;
 			}
-			double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
-			sumy.push_back(y_temp);
-			Log.VertiCalibrateFile << y_temp << "\n";
+			// 不再另起 task 重算：这一帧交给图像处理线程（与实时预览共用 g_videoTask），
+			// 等它算完直接取交点，标定与预览用的就是同一套 ROI / 历史点状态。
+			// 因为 timer13 已停，这里投的每一帧都是「唯一」的，不会被预览帧覆盖。
+			const long long jobId = SubmitProcessFrame(frame);
+			cv::Point2d p1(0, 0), p2(0, 0);
+			cv::Mat display;
+			double x75 = 0.0;
+			bool x75_valid = false;
+			if (!WaitProcessIntersection(jobId, p1, p2, 2000, &display, &x75, &x75_valid))
+			{
+				Log.VertiCalibrateFile << "wait intersection timeout, skip this sample" << "\n";
+				continue;
+			}
+			// 标定期间 timer13 已停：画面由标定自己贴，贴的就是这一帧和它上面的叠加层
+			if (!display.empty())
+				ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+			// 竖直标定采样量：75 度直线与 y=480 的交点横坐标（旧版取 P1 的 y）
+			if (!x75_valid || !std::isfinite(x75))
+			{
+				Log.VertiCalibrateFile << "75deg line invalid, skip" << "\n";
+				continue;
+			}
+			double x_temp = x75;
+			sumy.push_back(x_temp);
+			Log.VertiCalibrateFile << x_temp << "\n";
 		}
 		if (sumy.size() < 3)
 		{
 			// 取帧失败：终止本次标定，避免用空样本继续做拟合
 			Log.VertiCalibrateFile << "not enough samples, abort" << "\n";
 			Log.CloseFile(Log.VertiCalibrateFile);
+			ResumePreviewTimer(this);
+			g_caliVertHoughOverlay.store(false);
 			KillTimer(5);
 			R1.califlag = 0;
 			R1.Vcaliflag = 0;
@@ -1618,6 +1807,7 @@ void CPage1Dlg::CalibrateVerti()
 		R1.VertiMoveCpFlag = false;
 		SetTimer(11, 1, nullptr);	//	触发竖直移动函数定时器
 		R1.Vcaliflag = 1;	//	切换到状态1等待竖直移动执行完
+		ResumePreviewTimer(this);	// 移动阶段恢复预览，实时显示 Hough 直线
 		Log.CloseFile(Log.VertiCalibrateFile);
 		break;
 	 }
@@ -1640,14 +1830,28 @@ void CPage1Dlg::CalibrateVerti()
 		//auto coefficients = LinearFit(a, b, 'y');
 		if (R1.VertiPoints.size() < 2 || R1.VertiPoints.size() != R1.VertiDis.size()) {
 			std::cout << "CalibrateVerti: 样本不足或长度不一致，跳过拟合" << std::endl;
+			ResumePreviewTimer(this);
+			g_caliVertHoughOverlay.store(false);
 			KillTimer(5);
 			R1.califlag = 0;
 			break;
+		}
+		{
+			// 诊断：像素值若 10 次完全相同（span==0），说明测量没变化，标定数据本身无效
+			double pmin = 1e300, pmax = -1e300;
+			for (size_t i = 0; i < R1.VertiPoints.size(); ++i) {
+				if (R1.VertiPoints[i] < pmin) pmin = R1.VertiPoints[i];
+				if (R1.VertiPoints[i] > pmax) pmax = R1.VertiPoints[i];
+			}
+			std::cout << "CalibrateVerti: 像素范围 " << pmin << " ~ " << pmax
+				<< "（跨度 " << (pmax - pmin) << "）" << std::endl;
 		}
 		auto coefficients = LinearFit(R1.VertiPoints, R1.VertiDis, 'y');
 		R1.Verti_a = coefficients.first;
 		R1.Verti_b = coefficients.second;
 		std::cout << "CalibrateVerti 拟合完成: a=" << R1.Verti_a << ", b=" << R1.Verti_b << std::endl;
+		ResumePreviewTimer(this);	// 标定结束，按原周期恢复预览
+		g_caliVertHoughOverlay.store(false);
 		KillTimer(5);
 		R1.califlag = 0;
 		break;
@@ -1861,6 +2065,7 @@ void CPage1Dlg::OnBnClickedButtonLoadVideo()
 	g_captureFailCount = 0;
 
 	// 100 ms 定时器：每秒处理 10 帧
+	g_previewTimerMs = 200;
 	SetTimer(13, 200, nullptr);
 }
 
@@ -1991,6 +2196,7 @@ static void StartIntersectionRecord(CWnd* pWnd, int axis)
 
 	// 从新的图像处理状态开始，摄像头帧每 100 ms 处理一次
 	RequestProcessReset();	// 交由图像处理线程清空 ROI / 交点状态
+	g_previewTimerMs = 100;	// 记录预览周期，标定结束时按它恢复
 	pWnd->SetTimer(13, 100, nullptr);
 }
 
@@ -2959,7 +3165,7 @@ double CPage1Dlg::CalculateVerti()
 	std::cout << "CalculateVerti 采集帧率(fps)=" << MeasureCaptureFps(400) << std::endl;
 	cv::Mat frame;
 	const DWORD settleMs = 150;	// 每次取帧前等待固定时长，与帧率解耦（原 8 帧@30fps约267ms）
-	vector<double> sumy, sumy1;
+	vector<double> sumy, sumy1;	// 存 75 度直线在 y=480 处的 x（变量名沿用旧版）
 	for (int i = 0; i < 10; ++i)
 	{
 		if (!WaitSettleFrame(frame, settleMs))
@@ -2967,8 +3173,24 @@ double CPage1Dlg::CalculateVerti()
 			std::cout << "CalculateVerti: 等待新帧超时，终止本次取帧" << std::endl;
 			break;
 		}
-		double y_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].y;
-		sumy.push_back(y_temp);
+		// 同 CalibrateVerti：不另起 task 重算，交给图像处理线程（共用 g_videoTask 的 ROI 状态）
+		const long long jobId = SubmitProcessFrame(frame);
+		cv::Point2d p1(0, 0), p2(0, 0);
+		double x75 = 0.0;
+		bool x75_valid = false;
+		if (!WaitProcessIntersection(jobId, p1, p2, 2000, nullptr, &x75, &x75_valid))
+		{
+			std::cout << "CalculateVerti: 等待识别结果超时，跳过本次采样" << std::endl;
+			continue;
+		}
+		// 竖直初始采样量：75 度直线与 y=480 的交点横坐标（旧版取 P1 的 y）
+		if (!x75_valid || !std::isfinite(x75))
+		{
+			std::cout << "CalculateVerti: 本帧未检出 75 度直线，跳过" << std::endl;
+			continue;
+		}
+		double x_temp = x75;
+		sumy.push_back(x_temp);
 	}
 	if (sumy.size() < 3)
 	{
@@ -2977,8 +3199,8 @@ double CPage1Dlg::CalculateVerti()
 	}
 	sumy1 = removeOutliersIQRSmallSample(sumy);
 	if (sumy1.empty()) return 0;
-	double y1 = accumulate(sumy1.begin(), sumy1.end(), 0.0) / sumy1.size();
-	double mm1 = R1.Verti_a *y1 + R1.Verti_b;
+	double x1 = accumulate(sumy1.begin(), sumy1.end(), 0.0) / sumy1.size();
+	double mm1 = R1.Verti_a *x1 + R1.Verti_b;
 	return -mm1;
 }
 
@@ -3149,4 +3371,29 @@ void CPage1Dlg::OnBnClickedButtonVertTest()
 	}
 	m_vertTestDlg.ShowWindow(SW_SHOW);
 	m_vertTestDlg.SetForegroundWindow();
+}
+
+// 调试按钮：在预览画面上叠加/取消竖直标定使用的 75° Hough 直线
+void CPage1Dlg::OnBnClickedButtonHoughLine()
+{
+	const bool show = !g_showVertHoughLine.load();
+	g_showVertHoughLine.store(show);
+	SetDlgItemText(IDC_BUTTON_HOUGH_LINE, show ? _T("隐藏Hough") : _T("Hough直线"));
+
+	// 立即刷新一帧，保证按下按钮就能看到效果。
+	// 标定进行中不抢它的帧（标定自己的画面也会带上这个叠加层）。
+	if (R1.califlag == 0)
+	{
+		cv::Mat frame;
+		if (!GetProcessFrame(frame))
+		{
+			AfxMessageBox(_T("没有可用的图像帧，请先点击“加载图像”或“视频加载”。"));
+			return;
+		}
+		const long long jobId = SubmitProcessFrame(frame);
+		cv::Mat display;
+		cv::Point2d p1(0, 0), p2(0, 0);
+		if (WaitProcessIntersection(jobId, p1, p2, 2000, &display) && !display.empty())
+			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+	}
 }

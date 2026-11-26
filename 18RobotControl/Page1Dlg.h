@@ -111,4 +111,5 @@ public:
 	afx_msg void OnEnChangeEdit9();
 	afx_msg void OnBnClickedCheckLimitTest();	// 限位测试模式勾选/取消
 	afx_msg void OnBnClickedButtonVertTest();	// 竖直测试：弹出实时显示 R1.VertOut 的窗口
+	afx_msg void OnBnClickedButtonHoughLine();	// 调试：显示竖直标定用的 75° Hough 直线
 };
