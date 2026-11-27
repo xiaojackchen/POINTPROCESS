@@ -37,14 +37,12 @@ protected:
 public:
 	afx_msg void OnBnClickedButton1();
 	afx_msg void OnTimer(UINT_PTR nIDEvent);  // 定时器消息处理
-	afx_msg void OnBnClickedButton2();
 	float m_edit1;
 	float m_edit2;
 	float m_edit3;
 	float m_edit4;
 	afx_msg void OnBnClickedButton3();
 	afx_msg void OnBnClickedButton4();
-	void Rotate();
 	void RobotInit();
 	afx_msg void OnBnClickedButton5();
 	CString m_static1;
@@ -112,4 +110,7 @@ public:
 	afx_msg void OnBnClickedCheckLimitTest();	// 限位测试模式勾选/取消
 	afx_msg void OnBnClickedButtonVertTest();	// 竖直测试：弹出实时显示 R1.VertOut 的窗口
 	afx_msg void OnBnClickedButtonHoughLine();	// 调试：显示竖直标定用的 75° Hough 直线
+	afx_msg void OnEnChangeEdit10();
+	afx_msg void OnEnChangeEditFixedX();	// 固定点 X 像素坐标（Edit Control）
+	afx_msg void OnEnChangeEditFixedY();	// 固定点 Y 像素坐标（Edit Control）
 };

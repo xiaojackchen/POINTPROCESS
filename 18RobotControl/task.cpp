@@ -99,8 +99,9 @@ static void setFinalLines(vector<Vec4f>& dst, const Vec4f& nearVertical, const V
 // 用当前 Hough 结果填两个交点的直线（精修成功的位置随后会被拟合结果覆盖）
 static void fillFinalLinesFromHough(ImgData& data)
 {
-    setFinalLines(data.final_lines1, houghToFitLine(data.inclined_line),  houghToFitLine(data.vertical_line));
-    setFinalLines(data.final_lines2, houghToFitLine(data.inclined_line2), houghToFitLine(data.vertical_line2));
+    // 顺序固定：0 = 近垂直线，1 = 斜线（与 roiProcess 的精修路径一致）
+    setFinalLines(data.final_lines1, houghToFitLine(data.vertical_line),  houghToFitLine(data.inclined_line));
+    setFinalLines(data.final_lines2, houghToFitLine(data.vertical_line2), houghToFitLine(data.inclined_line2));
 }
 
 // 首帧：整帧预处理后检测两组直线，求两个交点（原单点版本的 firstFrameProcess，改成两个点）

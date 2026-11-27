@@ -51,6 +51,11 @@ static std::string g_videoFilePath;  // 已加载的视频文件路径
 static std::atomic<bool> g_showVertHoughLine(false);	// 调试按钮：在预览画面上叠加 75° Hough 直线
 static std::atomic<bool> g_caliVertHoughOverlay(false);	// 竖直标定期间自动叠加同一条线
 
+// 用户输入的固定点像素坐标（-1 表示未输入/无效）。UI 线程写入，图像叠加层读取，
+// 用于在画面上显示 y = 固定点 y 的水平参考线。
+static std::atomic<int> g_fixedPointX(-1);
+static std::atomic<int> g_fixedPointY(-1);
+
 static cv::Mat g_lastVideoFrame;      // 最近一次读到的视频帧（急停后供直线方程显示使用）
 static bool g_useFrozenFrame = false; // true 表示使用急停瞬间缓存的那一帧
 
@@ -273,24 +278,52 @@ static long long              g_procResultSeq = 0;		// 每出一个结果 +1
 static long long              g_procTakenSeq = 0;		// UI 已经取到第几个结果
 static long long              g_procResultJobId = 0;		// 已发布结果对应的提交序号
 
-// 竖直标定/竖直初始的采样量：75 度直线与水平参考线 y = kVertSampleY 的交点横坐标。
-// data.inclined_line 是 findTargetLines(..., 75.0, ...) 选出的 75° Hough 线段；
-// data.vertical_line 是 87° 近垂直线，两者不要混用。直线未检出或无唯一交点时返回 false。
+// 竖直标定/竖直初始的采样量：75° 斜线与水平参考线 y = kVertSampleY 的交点横坐标。
+// 75° 线优先取 P1 的最终线 final_lines1[1]（精修成功时是精修线，精修失败时是 Hough 线），
+// final_lines1 为空时退回本帧 Hough 选出的 inclined_line；vertical_line 是 87° 近垂直线。
 static const double kVertSampleY = 480.0;
 
-static bool Get75DegXAtY(const ImgData& data, double y, double& x)
+// 取竖直标定用的 75° 斜线方程（精修优先，失败回退 Hough）。
+// final_lines1 的顺序固定为 0 = 近垂直线、1 = 斜线。
+static bool GetVertCali75Line(const ImgData& data, LineEquation& eq)
 {
-	cv::Vec4i seg = data.inclined_line;	// (x1,y1,x2,y2)
+	img_lines lines;
+
+	if (data.final_lines1.size() >= 2) {
+		cv::Vec4f line = data.final_lines1[1];
+		const double vx = line[0], vy = line[1];
+		if (std::hypot(vx, vy) > 1e-6) {
+			double deg = std::atan2(vy, vx) * 180.0 / CV_PI;
+			if (deg > 90.0)  deg -= 180.0;
+			if (deg < -90.0) deg += 180.0;
+			// 角度应接近 75°；偏差过大说明这条不是目标斜线，退回 Hough
+			if (std::fabs(std::fabs(deg) - 75.0) <= 5.0) {
+				eq = lines.fitLineToEquation(line);
+				return true;
+			}
+		}
+	}
+
+	// 退回本帧 Hough 的 75° 线段
+	cv::Vec4i seg = data.inclined_line;
 	if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
 		return false;
+	eq = lines.getLineEquation(seg);
+	return true;
+}
 
-	img_lines lines;
-	LineEquation eq = lines.getLineEquation(seg);	// 模板参数是非 const 引用，先拷一份
-	if (eq.is_vertical) {	// 75 度线正常不会是垂直线，保留兜底
+// 75° 斜线与水平线 y 的交点横坐标
+static bool Get75DegXAtY(const ImgData& data, double y, double& x)
+{
+	LineEquation eq;
+	if (!GetVertCali75Line(data, eq))
+		return false;
+
+	if (eq.is_vertical) {	// 75° 线正常不会是垂直线，保留兜底
 		x = eq.x0;
 		return true;
 	}
-	if (std::fabs(eq.a) < 1e-6)	// 与 y=const 平行，无唯一交点
+	if (std::fabs(eq.a) < 1e-6)
 		return false;
 
 	x = (y - eq.b) / eq.a;	// y = a*x + b
@@ -713,7 +746,6 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_WM_SIZE()  // 窗口大小变化时，重新调整图片控件大小和位置
 	ON_WM_TIMER()  // 定时器触发时的响应
 	ON_BN_CLICKED(IDC_BUTTON1, &CPage1Dlg::OnBnClickedButton1)
-	ON_BN_CLICKED(IDC_BUTTON2, &CPage1Dlg::OnBnClickedButton2)
 	ON_BN_CLICKED(IDC_BUTTON3, &CPage1Dlg::OnBnClickedButton3)
 	ON_BN_CLICKED(IDC_BUTTON4, &CPage1Dlg::OnBnClickedButton4)
 	ON_BN_CLICKED(IDC_BUTTON5, &CPage1Dlg::OnBnClickedButton5)
@@ -741,6 +773,8 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_EN_CHANGE(IDC_EDIT4, &CPage1Dlg::OnEnChangeEdit4)
 	ON_EN_CHANGE(IDC_EDIT3, &CPage1Dlg::OnEnChangeEdit3)
 	ON_EN_CHANGE(IDC_EDIT9, &CPage1Dlg::OnEnChangeEdit9)
+	ON_EN_CHANGE(IDC_EDIT_FIXED_X, &CPage1Dlg::OnEnChangeEditFixedX)
+	ON_EN_CHANGE(IDC_EDIT_FIXED_Y, &CPage1Dlg::OnEnChangeEditFixedY)
 	ON_BN_CLICKED(IDC_CHECK_LIMIT_TEST, &CPage1Dlg::OnBnClickedCheckLimitTest)
 	ON_BN_CLICKED(IDC_BUTTON_VERT_TEST, &CPage1Dlg::OnBnClickedButtonVertTest)
 	ON_BN_CLICKED(IDC_BUTTON_HOUGH_LINE, &CPage1Dlg::OnBnClickedButtonHoughLine)
@@ -795,18 +829,7 @@ void CPage1Dlg::OnBnClickedButton1(){
 	UpdateData(0);	// 从变量设置控件显示值,更新控件显示
 }
 
-int ncount = 0;
-void CPage1Dlg::OnBnClickedButton2(){
-	UpdateData(1);
-	// 设置一个定时器，间隔 10 秒 (10000 毫秒)
-	SetTimer(1,250, nullptr);  // 第一个参数是定时器 ID，第二个参数是间隔时间（毫秒）
-	//SetTimer(1, m_edit2*1000, nullptr);  // 第一个参数是定时器 ID，第二个参数是间隔时间（毫秒）
-	//Port1.MotorCtrl(0, R1.W2PSC(-0.1), 0, 0);//伸出
-	//Port1.MotorCtrl(R1.W2PSC(0.1), 0, 0, 0);//向上0.2mm/s
-	//Port2.Sample(1);//起弧
-	UpdateData(0);
-}
-int Tcount = 0; int datCount = 0;
+int datCount = 0;
 bool H_end_flag = false;//水平末端标志位
 bool V_end_flag = false;//竖直末端标志位
 bool H_over = false;//水平滑块初始位置调整完成标志位
@@ -919,29 +942,10 @@ void CPage1Dlg::RobotInit() {// 初始位置归零：先水平（撞后限位→伸出30mm），再竖
 		Port1.MotorCtrl(R1.PSC);//发送控制信号
 	}
 }
-//直角转弯
-void CPage1Dlg::Rotate() {
-	if (Port1.InitPort(5, 115200) || Port2.InitPort(6, 921600)) {//判断串口是否打开
-		AfxMessageBox(_T("打开串口失败"));
-		return;
-	}
-	unsigned char LimitSwitch;//开关：（后，中，前，上，下）
-	Port2.Sample(2);//采样限位开关
-	while (!Port2.c_Recvd) Sleep(1);//等待采样完成
-	Port2.c_Recvd = false;
-	unsigned short UsDigital;//接收到的超声波数字量
-	process_data(Port2.data, NULL, NULL, &UsDigital, &LimitSwitch);//处理超声波及开关
-	double UsAnalog;
-	UsAnalog = ADCToAnalog(UsDigital,40.0/ 13.0);//转换超声波数据，需要输入超声波比值,此处转换为输出模拟电压
-	R1.Analog2Distance(UsAnalog);
-	R1.UpdataRobot();
-	Port1.MotorCtrl(R1.PSC);
-}
 //急停
 void CPage1Dlg::OnBnClickedButton3(){
 	Port1.MotorCtrl(0, 0, 0, 0);  // 所有电机速度为0
 	g_caliVertHoughOverlay.store(false);
-	KillTimer(1);
 	KillTimer(2);
 	KillTimer(3);
 	KillTimer(4);
@@ -970,7 +974,6 @@ double X0 = 0.0;
 double X0Target = 0.0;
 //单电机控制
 void CPage1Dlg::OnBnClickedButton4(){
-	KillTimer(1);
 	KillTimer(2);
 	KillTimer(4);
 
@@ -1033,27 +1036,11 @@ void CPage1Dlg::OnBnClickedButton4(){
 	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f", R1.AngleOut, R1.VertOut, R1.HoriOut, X0);
 	m_static1 = dat;
 	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
-	//if(ncount%2==1){
-	//unsigned short VertSpeed = R1.W2PSC(m_edit3);//导程1(单位cm / r),向上
-	//unsigned short HorSpeed = R1.W2PSC(m_edit4);
-	//unsigned short LeftSpeed = R1.W2PSC(m_edit1);//前进
-	//unsigned short RightSpeed = R1.W2PSC(m_edit2);
-	//Port1.MotorCtrl(VertSpeed, HorSpeed, LeftSpeed, RightSpeed);//发送速度
-	//}
-	//else {
-	//	unsigned short VertSpeed = -R1.W2PSC(m_edit3);//导程1(单位r/s)
-	//	unsigned short HorSpeed = -R1.W2PSC(m_edit4);
-	//	unsigned short LeftSpeed = -R1.W2PSC(m_edit1);
-	//	unsigned short RightSpeed = -R1.W2PSC(m_edit2);
-	//	Port1.MotorCtrl(VertSpeed, HorSpeed, LeftSpeed, RightSpeed);//发送速度
-	//}
-	//ncount++;
 	UpdateData(FALSE);
 }
 //初始位置复位
 void CPage1Dlg::OnBnClickedButton5(){
 	// TODO: 在此添加控件通知处理程序代码
-	KillTimer(1);
 
 	R1.HoriOut = 0.0;	// 初始复位先清零，用于updata_hori_status()和updata_verti_status()
 	R1.VertOut = 0.0;
@@ -1149,32 +1136,31 @@ bool captureFrameWithDistance(int frameCount, double distance, double& timestamp
 	UsLogWrite(dat, num);
 	return true;
 }
-// 调试用：把竖直标定使用的 75° Hough 直线（data.inclined_line）画到画面上，
+// 调试用：把竖直标定实际使用的 75° 斜线画到画面上。
+// 优先画 P1 的精修线（final_lines1[1]），精修失败时 task 已回填 Hough 线；
 // 并标出它与参考行 y=kVertSampleY（图像底边）的交点横坐标。
-static void DrawVertCalibHoughLine(cv::Mat& img, const ImgData& data)
+static void DrawVertCali75DegLine(cv::Mat& img, const ImgData& data)
 {
-	const cv::Vec4i& seg = data.inclined_line;
-	if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0) {
-		cv::putText(img, "No 75deg Hough line", cv::Point(8, 24),
+	LineEquation eq;
+	if (!GetVertCali75Line(data, eq)) {
+		cv::putText(img, "No 75deg line", cv::Point(8, 24),
 			cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
 		return;
 	}
 
-	// 实际检出的 75° 线段
-	cv::line(img, cv::Point(seg[0], seg[1]), cv::Point(seg[2], seg[3]),
-		cv::Scalar(255, 0, 0), 2, cv::LINE_AA);	// BGR 蓝
-	cv::putText(img, "75deg Hough", cv::Point(seg[0] + 6, seg[1] - 6),
-		cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(255, 0, 0), 1, cv::LINE_AA);
-
-	// 延长线：便于看清它和底边的交点
-	cv::Vec4i segCopy = seg;
-	img_lines lines;
-	LineEquation eq = lines.getLineEquation(segCopy);
-	if (!eq.is_vertical && std::fabs(eq.a) > 1e-6) {
+	// 蓝色粗线：标定实际使用的 75° 线（精修优先）
+	if (eq.is_vertical) {
+		cv::line(img, cv::Point(cvRound(eq.x0), 0),
+			cv::Point(cvRound(eq.x0), img.rows - 1),
+			cv::Scalar(255, 0, 0), 2, cv::LINE_AA);
+	}
+	else if (std::fabs(eq.a) > 1e-6) {
 		const int yTop = 0, yBot = img.rows - 1;
 		cv::Point pTop(cvRound((yTop - eq.b) / eq.a), yTop);
 		cv::Point pBot(cvRound((yBot - eq.b) / eq.a), yBot);
-		cv::line(img, pTop, pBot, cv::Scalar(0, 165, 255), 1, cv::LINE_AA);
+		cv::line(img, pTop, pBot, cv::Scalar(255, 0, 0), 2, cv::LINE_AA);	// BGR 蓝
+		cv::putText(img, "75deg final", cv::Point(8, 24),
+			cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 0, 0), 1, cv::LINE_AA);
 	}
 
 	// 参考行 + 交点：y=480 在图像底边之外，画在最后一行并注明
@@ -1192,6 +1178,33 @@ static void DrawVertCalibHoughLine(cv::Mat& img, const ImgData& data)
 		cv::putText(img, text, cv::Point(8, yRefRow - 8),
 			cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 255, 255), 1, cv::LINE_AA);
 	}
+}
+
+// 用户固定点叠加层：画 y = 固定点 y 的水平参考线，并在 (x, y) 处标出固定点。
+// 坐标为原图像素坐标（与识别、标定使用的是同一坐标系），超出画面时不画。
+static void DrawFixedPointOverlay(cv::Mat& img)
+{
+	const int fx = g_fixedPointX.load(std::memory_order_relaxed);
+	const int fy = g_fixedPointY.load(std::memory_order_relaxed);
+	if (fy < 0 || fy >= img.rows)
+		return;
+
+	const cv::Scalar color(0, 165, 255);	// BGR 橙色，避免与 ROI(绿)/P1(黄)/P2(品红) 混淆
+	cv::line(img, cv::Point(0, fy), cv::Point(img.cols - 1, fy),
+		color, 1, cv::LINE_AA);
+
+	char text[64];
+	if (fx >= 0 && fx < img.cols) {
+		cv::drawMarker(img, cv::Point(fx, fy), color, cv::MARKER_CROSS,
+			16, 1, cv::LINE_AA);
+		std::snprintf(text, sizeof(text), "fixed (%d, %d)", fx, fy);
+	}
+	else {
+		std::snprintf(text, sizeof(text), "fixed y=%d", fy);
+	}
+	const int ty = (fy > 14) ? (fy - 6) : (fy + 16);
+	cv::putText(img, text, cv::Point(8, ty), cv::FONT_HERSHEY_SIMPLEX,
+		0.5, color, 1, cv::LINE_AA);
 }
 
 // 在图像上标记两个交点，并画出跟踪 ROI 条带与每个交点最终对应的两条直线
@@ -1245,7 +1258,9 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 
 	if (g_showVertHoughLine.load(std::memory_order_relaxed) ||
 	    g_caliVertHoughOverlay.load(std::memory_order_relaxed))
-		DrawVertCalibHoughLine(img, data);
+		DrawVertCali75DegLine(img, data);
+
+	DrawFixedPointOverlay(img);	// 固定点：y = 固定点 y 的水平参考线
 }
 
 // 把 cv::Mat 按比例居中绘制到 MFC 的图片控件上
@@ -1300,11 +1315,6 @@ static void ShowMatOnPicture(CWnd* pPic, const cv::Mat& src)
 }
 
 void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
-	if (nIDEvent == 1)  // 定时器1
-	{
-		Tcount++;
-		Rotate();
-	}
 	if (nIDEvent == 2)
 	{
 		RobotInit();
@@ -1537,7 +1547,6 @@ void CPage1Dlg::LimitTestTick()
 
 void CPage1Dlg::OnBnClickedButton8()
 {
-	KillTimer(1);
 	KillTimer(2);
 	KillTimer(3);
 	if (!g_captureRunning.load()) {
@@ -2153,52 +2162,7 @@ static void WriteIntersectionRecord(const cv::Point2d& p1In, const cv::Point2d& 
 	g_intersectionLog.flush();
 }
 
-// 开始记录：水平按钮 axis=1，竖直按钮 axis=2
-static void StartIntersectionRecord(CWnd* pWnd, int axis)
-{
-	StopIntersectionRecord();
 
-	if (axis != 1 && axis != 2)
-		return;
-
-	CreateDirectory(L"txt", NULL);
-	const char* path = (axis == 1) ? "txt/水平交点.txt" : "txt/竖直交点.txt";
-	g_intersectionLog.open(path, std::ios::out | std::ios::binary);
-	if (!g_intersectionLog.is_open()) {
-		AfxMessageBox(_T("无法创建交点记录文件！"));
-		return;
-	}
-
-	const char utf8Bom[3] = { (char)0xEF, (char)0xBB, (char)0xBF };
-	g_intersectionLog.write(utf8Bom, 3); // UTF-8 BOM
-	g_intersectionLog << ToUtf8(_T("左点1\t右点2\t时间\t帧数\r\n"));
-	g_intersectionLog.flush();
-
-	g_intersectionRecordAxis = axis;
-	g_intersectionFrameIndex = 0;
-
-	// 交点记录使用摄像头帧；停止视频文件和其他摄像头预览，避免争用摄像头
-	pWnd->KillTimer(14);
-	g_videoSourceFlag = 0;
-	g_useFrozenFrame = false;
-	g_lastVideoFrame.release();
-	bool camOpened = true;
-	{
-		std::lock_guard<std::mutex> lk(g_capLock);	// 与采集线程串行化，避免重复 open
-		if (!cap.isOpened())
-			camOpened = cap.open(0) != 0;
-	}
-	if (!camOpened) {
-		AfxMessageBox(_T("无法打开摄像头！"));
-		StopIntersectionRecord();
-		return;
-	}
-
-	// 从新的图像处理状态开始，摄像头帧每 100 ms 处理一次
-	RequestProcessReset();	// 交由图像处理线程清空 ROI / 交点状态
-	g_previewTimerMs = 100;	// 记录预览周期，标定结束时按它恢复
-	pWnd->SetTimer(13, 100, nullptr);
-}
 
 // 图像处理测试：已加载视频时读取视频帧，否则读取摄像头帧，显示预处理和 Hough 直线检测的中间结果
 void CPage1Dlg::OnBnClickedButton6()
@@ -2353,7 +2317,7 @@ void CPage1Dlg::OnBnClickedButton13()
 	// TODO: 在此添加控件通知处理程序代码
 	UpdateData(TRUE);	// 从控件读取数据
 
-	StartIntersectionRecord(this, 1);  // 水平按钮：开始记录交点
+
 	R1.isHoriMove = false;// 重置水平移动状态
 	R1.HoriMoveCpFlag = false;
 	SetTimer(10, 1, nullptr);
@@ -2422,7 +2386,7 @@ void CPage1Dlg::OnBnClickedButton14()
 	// TODO: 在此添加控件通知处理程序代码
 	UpdateData(TRUE);	// 从控件读取数据
 
-	StartIntersectionRecord(this, 2);  // 竖直按钮：开始记录交点
+	
 	R1.isVertiMove = false;// 重置水平移动状态
 	R1.VertiMoveCpFlag = false;
 	SetTimer(11, 1, nullptr);
@@ -2461,7 +2425,7 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	// 计算精确时间间隔（秒）
 	double elapsed = static_cast<double>(currentTime.QuadPart - m_lastTime13.QuadPart) / static_cast<double>(m_frequency.QuadPart);
 	m_lastTime13 = currentTime;  // 更新上次触发时间
-	R1.VertOut = R1.VertOut + elapsed*(-R1.LinearV[Vert]);
+	R1.VertOut = R1.VertOut - elapsed*R1.LinearV[Vert];
 
 	char dat[100];
 	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f", R1.AngleOut, R1.VertOut, R1.HoriOut, X0);//将格式化字符串写入数组dat
@@ -3396,4 +3360,46 @@ void CPage1Dlg::OnBnClickedButtonHoughLine()
 		if (WaitProcessIntersection(jobId, p1, p2, 2000, &display) && !display.empty())
 			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
 	}
+}
+
+// 解析编辑框中的像素坐标：空串、非数字或带多余字符都视为无效
+static bool ParsePixelCoord(const CString& text, int& value)
+{
+	CString s = text;
+	s.Trim();
+	if (s.IsEmpty())
+		return false;
+
+	TCHAR* end = nullptr;
+	const long n = _tcstol(s, &end, 10);
+	if (end == (LPCTSTR)s || *end != _T('\0'))
+		return false;
+
+	value = static_cast<int>(n);
+	return true;
+}
+
+// 两个编辑框任何一个变化，都重新读取 x/y，并刷新叠加层使用的坐标
+static void RefreshFixedPointFromControls(CWnd* pDlg)
+{
+	CString sx, sy;
+	pDlg->GetDlgItemText(IDC_EDIT_FIXED_X, sx);
+	pDlg->GetDlgItemText(IDC_EDIT_FIXED_Y, sy);
+
+	int x = -1, y = -1;
+	if (!ParsePixelCoord(sx, x)) x = -1;
+	if (!ParsePixelCoord(sy, y)) y = -1;
+
+	g_fixedPointX.store(x, std::memory_order_relaxed);
+	g_fixedPointY.store(y, std::memory_order_relaxed);
+}
+
+void CPage1Dlg::OnEnChangeEditFixedX()
+{
+	RefreshFixedPointFromControls(this);
+}
+
+void CPage1Dlg::OnEnChangeEditFixedY()
+{
+	RefreshFixedPointFromControls(this);
 }
