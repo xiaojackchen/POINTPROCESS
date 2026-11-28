@@ -59,7 +59,6 @@ void Robot::Init() {
 	isVertiMove = false;
 	isSelfRotate = false;
 	FindInitialState = ScanTurnFlag;	// 未点按钮前停在初始态，避免误进 Scan 分支
-	FindAngleState = ScanTurnFlag;		// 「初始角度」独立状态机，与上面互不影响
 	HoriMoveCpFlag = false;
 	VertiMoveCpFlag = false;
 	califlag = 0;

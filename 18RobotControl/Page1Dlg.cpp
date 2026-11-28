@@ -63,6 +63,7 @@ static std::ofstream g_angleCaliLog;
 static const double kAngleCaliStepDeg = 2.0;	// Ã¿¶ÎĞı×ª½Ç¶È£¨¶È£©
 static double g_angleCaliSavedSpeed = 1.0;	// ½Ç¶È±ê¶¨Ç°±£´æµÄÂÖËÙ
 static bool g_angleCaliSpeedActive = false;	// ÊÇ·ñÒÑÁÙÊ±¸Ä¹ıÂÖËÙ
+static bool g_angleCaliValid = false;	// ±¾´ÎÔËĞĞÊÇ·ñÒÑÍê³É½Ç¶È±ê¶¨£¨Angle_a/b ¿ÉÓÃ£©
 
 // ½Ç¶È±ê¶¨ÆÚ¼ä°ÑÂÖËÙ»»Ëã³É 1¡ã/s£¬½áÊøÊ±»Ö¸´Ô­ÂÖËÙ
 static void RestoreAngleCaliSpeed(double& speed)
@@ -972,12 +973,12 @@ void CPage1Dlg::OnBnClickedButton3(){
 	KillTimer(9);
 	KillTimer(10);
 	KillTimer(11);
-	KillTimer(12);
 	KillTimer(13);
 	g_previewResumePending = false;	// ¼±Í£ÊÇÓÃ»§Ö÷¶¯Í£Ö¹£º±ê¶¨ÊÕÎ²Ê±²»Òª°ÑÔ¤ÀÀÔÙ´ò¿ª
 	KillTimer(14);
 	KillTimer(15);                                  // ÏŞÎ»²âÊÔ¼àÊÓÒ»²¢Í£Ö¹
 	KillTimer(16);                                  // ½Ç¶È±ê¶¨·Ö¶ÎĞı×ª
+	KillTimer(17);                                  // ³õÊ¼½Ç¶È»ØÁãĞı×ª
 	RestoreAngleCaliSpeed(m_speed);                 // ¼±Í£Ê±»Ö¸´½Ç¶È±ê¶¨ÁÙÊ±ÂÖËÙ
 	CheckDlgButton(IDC_CHECK_LIMIT_TEST, BST_UNCHECKED);
 	m_bLimitTest = FALSE;
@@ -1435,9 +1436,6 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 			s_vertiStart = 0;
 		}
 	}
-	if (nIDEvent == 12) {
-		FindAngle();
-	}
 	if (nIDEvent == 13) {
 		if (!g_captureRunning.load()) {
 			KillTimer(13);
@@ -1505,6 +1503,13 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 			KillTimer(16);
 			R1.isSelfRotate = false;
 			g_angleRotateDone = true;
+		}
+	}
+	if (nIDEvent == 17) {	// ³õÊ¼½Ç¶È»ØÁãĞı×ª£¨²»Â¼Ïñ£©
+		if (SelfRotate(R1.SetAngle, false))
+		{
+			KillTimer(17);
+			R1.isSelfRotate = false;
 		}
 	}
 	CDialogEx::OnTimer(nIDEvent);  // µ÷ÓÃ»ùÀàµÄ OnTimer
@@ -1796,6 +1801,7 @@ void CPage1Dlg::OnBnClickedButtonAngleCali()
 
 	R1.califlag = 3;	// ¶¨Ê±Æ÷ 5 ÖĞ·ÖÅÉµ½ CalibrateAngle
 	R1.Acaliflag = 3;	// ÏÈ×ª 2¡ã Í£ÏÂ£¬ÔÙ²ÉµÚÒ»×é
+	g_angleCaliValid = false;	// ±ê¶¨ÖØĞÂ¿ªÊ¼£¬¾ÉÏµÊı×÷·Ï
 	R1.calicnt = 0;
 	g_caliWaitRetry = 0;
 	g_anglePix.clear();
@@ -1970,6 +1976,7 @@ void CPage1Dlg::CalibrateAngle()
 			auto coefficients = LinearFit(R1.AnglePix, R1.AngleRobot, 'a');
 			R1.Angle_a = coefficients.first;
 			R1.Angle_b = coefficients.second;
+			g_angleCaliValid = true;
 			std::cout << "CalibrateAngle ÄâºÏÍê³É: a=" << R1.Angle_a
 				<< ", b=" << R1.Angle_b << "£¨Ñù±¾ " << R1.AnglePix.size() << " ¸ö£©" << std::endl;
 		}
@@ -2774,7 +2781,6 @@ void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º×ÔÊÊÓ¦É¨Ãè ¡ú Ä
 		R1.FindInitialState = Robot::State::Scan;
 		break;
 	case Robot::State::Scan: 
-		//if(RobotScan(-20.0))	// É¨Ãè½áÊøÇĞ»»×´Ì¬
 		RobotScanAdaptive();	// É¨Ãè½áÊøÇĞ»»×´Ì¬
 		if (R1.scanbool)	// É¨Ãè½áÊøÇĞ»»×´Ì¬
 		{
@@ -2827,88 +2833,6 @@ void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º×ÔÊÊÓ¦É¨Ãè ¡ú Ä
 		KillTimer(9);
 		break;
 	}
-}
-
-bool CPage1Dlg::RobotScan(double SetAngle, bool enableCamera, bool kf)
-{
-	UpdateData(TRUE);
-
-	if (!R1.isSelfRotate)
-	{
-		R1.isSelfRotate = true;
-		R1.TargetAngleOut = R1.AngleOut + SetAngle;
-		//R1.angles.clear();	//	ÏÈÇå¿ÕÊı¾İ£¬·ñÔòÓ°ÏìÏÂÒ»´Î¼ÆËã½Ç¶È
-		//R1.PosTemp.clear();
-
-		if (enableCamera)	// ÊÇ·ñÂ¼ÊÓÆµ¿ÉÑ¡£¬Ä¬ÈÏ²»Â¼
-			camera.OpenFile(R1.AngleOut, R1.TargetAngleOut);
-
-		R1.LinearV[Left] = m_speed; // ×óÂÖËÙ¶È
-		R1.LinearV[Right] = m_speed; // ÓÒÂÖËÙ¶È
-		R1.V2PSC();	// Ó¦ÓÃËÙ¶È¿ØÖÆ										 // ÏßËÙ¶È¾ù×ª»»ÎªPSCÊı¾İ
-		if (SetAngle >= 0)
-		{
-			Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], R1.PSC[2], -R1.PSC[3]);
-		}
-		else
-		{
-			Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], -R1.PSC[2], R1.PSC[3]);
-		}
-		QueryPerformanceCounter(&m_lastTime7);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
-	}
-
-	if (enableCamera) CameraRecordSharedFrame();
-
-	//	É¨Ãè»·½ÚÓÃÓÚ¼ÆËãµã×ø±ê
-	cv::Mat frame;
-	if (!WaitFreshFrame(frame, 1, 500))	// È¡×îĞÂÒ»Ö¡£¬µÈ¼ÛÓÚÔ­À´µÄ cap >> frame
-		return false;
-
-	LARGE_INTEGER currentTime;
-	QueryPerformanceCounter(&currentTime);
-	// ¼ÆËã¾«È·Ê±¼ä¼ä¸ô£¨Ãë£©
-	double elapsed = static_cast<double>(currentTime.QuadPart - m_lastTime7.QuadPart) / static_cast<double>(m_frequency.QuadPart);
-	m_lastTime7 = currentTime;  // ¸üĞÂÉÏ´Î´¥·¢Ê±¼ä
-	if (SetAngle > 0) {
-		R1.AngleOut = R1.AngleOut + ((2.0 * m_speed) / Tread)*elapsed / M_PI*180.0;
-	}
-	else
-	{
-		R1.AngleOut = R1.AngleOut - ((2.0 * m_speed) / Tread)*elapsed / M_PI*180.0;
-	}
-
-	//¸üĞÂÍê»úÆ÷ÈË½Ç¶ÈÁ¢¿Ì°Ñ¼ì²âµ½µÄ×ø±êÖµÌí¼Óµ½PosTemp¡£²ÎÊıPoint2d(0, 0)ÓÃÓÚÉè¶¨Ä¬ÈÏÖµ£¬Ô¤Áô¡£
-	//R1.PosTempºÍR1.anglesÔÚCalculateAngle()º¯ÊıÖĞ±»Çå¿ÕÁË
-	if (kf)	//	Ê¹ÓÃ¿¨¶ûÂüÂË²¨
-	{
-		R1.PosTemp.push_back(task.getIntersectionKF(framedata, frame, Point2d(0, 0))[0]);
-		R1.angles.push_back(R1.AngleOut);
-	}
-	else
-	{
-		R1.PosTemp.push_back(task.getIntersection(framedata, frame, Point2d(0, 0))[0]);
-		R1.angles.push_back(R1.AngleOut);
-	}
-	char dat[100];
-	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f", R1.AngleOut, R1.VertOut, R1.HoriOut, X0);
-	m_static1 = dat;
-	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
-	//UpdateData(FALSE);
-
-	if ((SetAngle >= 0 && R1.AngleOut >= R1.TargetAngleOut) || (SetAngle <= 0 && R1.AngleOut <= R1.TargetAngleOut) || (abs(R1.AngleOut - R1.TargetAngleOut)<0.05))
-	{
-		// ¶¨Ê±Æ÷ÓÉµ÷ÓÃ·½£¨FindAngle µÄ TurnNormal ·ÖÖ§£©Í³Ò»¹Ø±Õ£»
-		// Ô­ÏÈÕâÀïĞ´ KillTimer(7) ÊÇ±ÊÎó£¬»á°Ñ¡¸ÈÆÖĞĞÄĞı×ª¡¹µÄ¶¨Ê±Æ÷ÎóÉ±
-		R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-		R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-		Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-		if (enableCamera) {
-			camera.CloseFile();
-			camera.NewName(R1.AngleOut);
-		}
-		return true;
-	}
-	return false;
 }
 
 vector<double> x_values, x_values1, x_values2, x_values3;
@@ -3463,6 +3387,61 @@ double CPage1Dlg::CalculateVerti()
 	return -mm1;
 }
 
+// ³õÊ¼½Ç¶ÈÈ¡Êı£º²É¼¯ 10 Ö¡£¬ÓÃ½Ç¶È±ê¶¨·½³Ì°Ñ¡°Á½½»µãÁ¬ÏßÇã½Ç¡±»»Ëã³É»úÆ÷ÈËµ±Ç°½Ç¶È¡£
+// ·µ»ØÖµÎªµ±Ç°½Ç¶È£¨¶È£©£»È¡ÊıÊ§°Ü·µ»Ø 0¡£
+double CPage1Dlg::CalculateAngleOffset()
+{
+	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
+	if (!g_captureRunning.load()) return 0;
+	if (!EnsureCaptureReady(5000))
+	{
+		ReportCaptureNotReady("CalculateAngleOffset");
+		return 0;
+	}
+	std::cout << "CalculateAngleOffset ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
+	cv::Mat frame;
+	const DWORD settleMs = 150;	// ÓëË®Æ½/ÊúÖ±³õÊ¼Ò»ÖÂ
+	std::vector<double> sumAng, sumAngRmv;
+	for (int i = 0; i < 10; ++i)
+	{
+		if (!WaitSettleFrame(frame, settleMs))
+		{
+			std::cout << "CalculateAngleOffset: µÈ´ıĞÂÖ¡³¬Ê±£¬ÖÕÖ¹±¾´ÎÈ¡Ö¡" << std::endl;
+			break;
+		}
+		// Óë½Ç¶È±ê¶¨Ò»ÖÂ£º½»¸øÍ¼Ïñ´¦ÀíÏß³Ì£¬È¡Í¬Ò»Ö¡µÄ P1/P2
+		const long long jobId = SubmitProcessFrame(frame);
+		cv::Point2d p1(0, 0), p2(0, 0);
+		cv::Mat display;
+		if (!WaitProcessIntersection(jobId, p1, p2, 2000, &display))
+		{
+			std::cout << "CalculateAngleOffset: µÈ´ıÊ¶±ğ½á¹û³¬Ê±£¬Ìø¹ı±¾´Î²ÉÑù" << std::endl;
+			continue;
+		}
+		const int w = display.empty() ? frame.cols : display.cols;
+		const int h = display.empty() ? frame.rows : display.rows;
+		double pixDeg = 0.0;
+		if (!IntersectionPairAngle(p1, p2, w, h, pixDeg))
+		{
+			std::cout << "CalculateAngleOffset: ±¾Ö¡Á½½»µãÎŞĞ§£¬Ìø¹ı" << std::endl;
+			continue;
+		}
+		sumAng.push_back(pixDeg);
+	}
+	if (sumAng.size() < 3)
+	{
+		std::cout << "CalculateAngleOffset: ÓĞĞ§Ñù±¾²»×ã(" << sumAng.size() << ")£¬·µ»Ø 0" << std::endl;
+		return 0;
+	}
+	sumAngRmv = removeOutliersIQRSmallSample(sumAng);
+	if (sumAngRmv.empty()) return 0;
+	double x1 = accumulate(sumAngRmv.begin(), sumAngRmv.end(), 0.0) / sumAngRmv.size();
+	double deg = R1.Angle_a * x1 + R1.Angle_b;
+	std::cout << "CalculateAngleOffset: ÏñËØÇã½Ç¾ùÖµ=" << x1
+		<< " deg£¬°´ÄâºÏ·½³ÌµÃµ±Ç°½Ç¶È=" << deg << " deg" << std::endl;
+	return deg;
+}
+
 //Ë®Æ½³õÊ¼
 void CPage1Dlg::OnBnClickedButton17()
 {
@@ -3477,45 +3456,30 @@ void CPage1Dlg::OnBnClickedButton17()
 	//UpdateData(FALSE);
 }
 
+//³õÊ¼½Ç¶È£º°´½Ç¶È±ê¶¨·½³Ì¼ÆËãµ±Ç°Æ«Àë½Ç¶È£¬·´ÏòĞı×ª»ØÁã£¬½á¹ûÏÔÊ¾ÔÚ¡°ÈÆÖĞĞÄĞı×ª¡±ÊäÈë¿ò
 void CPage1Dlg::OnBnClickedButton19()
 {
-	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
 
-	R1.PosTemp.clear();
-	R1.angles.clear();
-	R1.FindAngleState = Robot::State::ScanTurnFlag;	// ¶ÀÁ¢ÓÚ¡¸³õÊ¼º¸µã¡¹µÄ FindInitialState
-	SetTimer(12, 200, nullptr);
-}
-
-void CPage1Dlg::FindAngle()
-{
-	UpdateData(TRUE);
-	// ¡¸³õÊ¼½Ç¶È¡¹×¨ÓÃ×´Ì¬»ú£ºÊ¹ÓÃ R1.FindAngleState£¬
-	// Óë¡¸³õÊ¼º¸µã¡¹µÄ R1.FindInitialState ÍêÈ«·Ö¿ª£¬Á½¸ö°´Å¥½»²æµã»÷²»»áÔÙ»¥ÏàÖØÖÃ½ø¶È¡£
-	switch (R1.FindAngleState)
+	if (!g_angleCaliValid)
 	{
-	case Robot::State::ScanTurnFlag:
-		R1.isSelfRotate = false;
-		R1.AngleOut = 0.0;
-		R1.FindAngleState = Robot::State::Scan;
-		break;
-	case Robot::State::Scan:
-		if (RobotScan(-20.0))	// ¹Ì¶¨É¨ -20¡ã£¬É¨Íê½øÈëÄâºÏ
-			R1.FindAngleState = Robot::State::Min;
-		break;
-	case Robot::State::Min:
-		CalculateAngle(R1.PosTemp, R1.angles);
-		R1.isSelfRotate = false;
-		R1.FindAngleState = Robot::State::TurnNormal;
-		break;
-	case Robot::State::TurnNormal:
-		if (SelfRotate(R1.SetAngle))
-			KillTimer(12);	// ×ª½Çµ½Î»¼´½áÊø£¬±¾Á÷³Ì²»×öÆ½ÒÆ
-		break;
-	default:
-		KillTimer(12);
+		AfxMessageBox(_T("ÉĞÎ´Íê³É½Ç¶È±ê¶¨£¬ÎŞ·¨¼ÆËãÆ«Àë½Ç¶È"));
+		return;
 	}
+
+	const double devDeg = CalculateAngleOffset();	// ÄâºÏ·½³ÌËã³öµÄµ±Ç°»úÆ÷ÈË½Ç¶È
+	selfrotateangle = -devDeg;	// »ØÁãĞèÒª·´·½ÏòĞı×ª
+
+	R1.SetAngle = selfrotateangle;
+	R1.isSelfRotate = false;
+	if (std::fabs(selfrotateangle) >= 0.05)
+		SetTimer(17, 10, nullptr);	// Óë½Ç¶È±ê¶¨ÏàÍ¬µÄĞı×ª·½Ê½£¬²»Â¼Ïñ
+	else
+		std::cout << "OnBnClickedButton19: Æ«Àë½ÇºÜĞ¡£¬ÎŞĞèĞı×ª" << std::endl;
+
+	CString text;	// ¸üĞÂ¡°ÈÆÖĞĞÄĞı×ª¡±ÊäÈë¿ò
+	text.Format(_T("%f"), selfrotateangle);
+	GetDlgItem(IDC_EDIT8)->SetWindowText(text);
 }
 
 // ·¢Âö³åĞı×ª

@@ -60,12 +60,11 @@ private:
 	bool Hori_Move(double distance, bool enableCamera = false);
 	bool Verti_Move(double distance, bool enableCamera = false);
 	bool SelfRotate(double SetAngle, bool enableCamera = false);
-	bool RobotScan(double SetAngle, bool enableCamera = false, bool kf = false);
 	void RobotScanAdaptive();
 	void CalculateAngle(vector<Point2d>& PosTemp, vector<double>& angles);
 	double CalculateHori();
 	double CalculateVerti();
-	void FindAngle();
+	double CalculateAngleOffset();	// 初始角度：按角度标定方程计算当前偏离角度
 	void FindInitial();
 	void CalibrateHori();
 	void CalibrateVerti();

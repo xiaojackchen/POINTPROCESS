@@ -95,9 +95,6 @@
     <ClCompile Include="stdafx.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
-    <ClCompile Include="Page1Dlg.cpp">
-      <Filter>源文件</Filter>
-    </ClCompile>
     <ClCompile Include="Page2Dlg.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
@@ -144,6 +141,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="math_utils.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="Page1Dlg.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
   </ItemGroup>
