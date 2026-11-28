@@ -697,6 +697,8 @@ std::pair<double, double> LinearFit(const std::vector<double>& xData, const std:
 		plotLinearFit(xData, yData, make_pair(a, b), "Hori Fit");
 	if (which == 'y')
 		plotLinearFit(xData, yData, make_pair(a, b), "Verti Fit");
+	if (which == 'a')
+		plotLinearFit(xData, yData, make_pair(a, b), "Angle Fit");
 
 	return std::make_pair(a, b);
 }
@@ -822,7 +824,9 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 
 	// 保存图片到进程当前目录（保底，随时可打开查看）
 	{
-		std::string fname = (title == "Verti Fit") ? "fit_vert.png" : "fit_hori.png";
+		std::string fname = "fit_hori.png";
+		if (title == "Verti Fit") fname = "fit_vert.png";
+		else if (title == "Angle Fit") fname = "fit_angle.png";
 		cv::imwrite(fname, img);
 	}
 	// 显示图像：必须 waitKey 才刷新窗口；静态守卫防止 OnTimer 重入

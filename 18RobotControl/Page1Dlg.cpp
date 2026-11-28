@@ -56,6 +56,22 @@ static std::atomic<bool> g_caliVertHoughOverlay(false);	// ÊúÖ±±ê¶¨ÆÚ¼ä×Ô¶¯µş¼ÓÍ
 static std::atomic<int> g_fixedPointX(-1);
 static std::atomic<int> g_fixedPointY(-1);
 
+// ½Ç¶È±ê¶¨£ºµ±Ç°×éÃ¿Ö¡µÄ¡°Á½½»µãÁ¬ÏßÇã½Ç / »úÆ÷ÈË½Ç¶È¡±£¬ÒÔ¼° 2¡ã ·Ö¶ÎĞı×ªÍê³É±êÖ¾
+static std::vector<double> g_anglePix, g_angleRobot;
+static bool g_angleRotateDone = false;
+static std::ofstream g_angleCaliLog;
+static const double kAngleCaliStepDeg = 2.0;	// Ã¿¶ÎĞı×ª½Ç¶È£¨¶È£©
+static double g_angleCaliSavedSpeed = 1.0;	// ½Ç¶È±ê¶¨Ç°±£´æµÄÂÖËÙ
+static bool g_angleCaliSpeedActive = false;	// ÊÇ·ñÒÑÁÙÊ±¸Ä¹ıÂÖËÙ
+
+// ½Ç¶È±ê¶¨ÆÚ¼ä°ÑÂÖËÙ»»Ëã³É 1¡ã/s£¬½áÊøÊ±»Ö¸´Ô­ÂÖËÙ
+static void RestoreAngleCaliSpeed(double& speed)
+{
+	if (!g_angleCaliSpeedActive) return;
+	speed = g_angleCaliSavedSpeed;
+	g_angleCaliSpeedActive = false;
+}
+
 static cv::Mat g_lastVideoFrame;      // ×î½üÒ»´Î¶Áµ½µÄÊÓÆµÖ¡£¨¼±Í£ºó¹©Ö±Ïß·½³ÌÏÔÊ¾Ê¹ÓÃ£©
 static bool g_useFrozenFrame = false; // true ±íÊ¾Ê¹ÓÃ¼±Í£Ë²¼ä»º´æµÄÄÇÒ»Ö¡
 
@@ -761,6 +777,7 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BUTTON17, &CPage1Dlg::OnBnClickedButton17)
 	ON_BN_CLICKED(IDC_BUTTON18, &CPage1Dlg::OnBnClickedButton18)
 	ON_BN_CLICKED(IDC_BUTTON19, &CPage1Dlg::OnBnClickedButton19)
+	ON_BN_CLICKED(IDC_BUTTON_ANGLE_CALI, &CPage1Dlg::OnBnClickedButtonAngleCali)
 	ON_BN_CLICKED(IDC_BUTTON20, &CPage1Dlg::OnBnClickedButton20)
 	ON_BN_CLICKED(IDC_BUTTON6, &CPage1Dlg::OnBnClickedButton6)
 	ON_BN_CLICKED(IDC_BUTTON7, &CPage1Dlg::OnBnClickedButton7)
@@ -917,7 +934,7 @@ void CPage1Dlg::RobotInit() {// ³õÊ¼Î»ÖÃ¹éÁã£ºÏÈË®Æ½£¨×²ºóÏŞÎ»¡úÉì³ö30mm£©£¬ÔÙÊú
 		else {// ½×¶Î¶ş£º´ÓÉÏÏŞÎ»ÏòÏÂ»ØËõ TargetVertOutInitial(35mm)
 			R1.LinearV[Vert] = 1;		//ÕıËÙ¶È = ÏÂ½µ
 			R1.updata_verti_status();	//½öÓÃÓÚÍÆ½ø VertOut »ı·Ö£»Æä·µ»ØÖµ°´¾ø¶ÔãĞÖµÅĞ¶Ï£¬´Ë´¦²»²ÉÓÃ
-			// Ïà¶Ôµ½¶¥»ù×¼ÏÂ½µ 35mm ¼´Í£¡£
+			// Ïà¶Ôµ½¶¥»ù×¼ÏÂ½µ 25mm ¼´Í£¡£
 			// ²»ÄÜ¼Ó VertOut<=0 µÄ¶µµ×£ºµ½¶¥Ê±»ù×¼ÈÔÊÇ 0£¬µÚÒ»ÅÄ»ı·Öµ½ -0.125 ¾Í»áÎóÅĞµ½Î»¡£
 			if (R1.VertOut >= R1.TargetVertOutInitial) {
 				V_end_flag = false;//Ä©¶Ë±êÖ¾Î»ÖÃÎªfalse
@@ -960,6 +977,8 @@ void CPage1Dlg::OnBnClickedButton3(){
 	g_previewResumePending = false;	// ¼±Í£ÊÇÓÃ»§Ö÷¶¯Í£Ö¹£º±ê¶¨ÊÕÎ²Ê±²»Òª°ÑÔ¤ÀÀÔÙ´ò¿ª
 	KillTimer(14);
 	KillTimer(15);                                  // ÏŞÎ»²âÊÔ¼àÊÓÒ»²¢Í£Ö¹
+	KillTimer(16);                                  // ½Ç¶È±ê¶¨·Ö¶ÎĞı×ª
+	RestoreAngleCaliSpeed(m_speed);                 // ¼±Í£Ê±»Ö¸´½Ç¶È±ê¶¨ÁÙÊ±ÂÖËÙ
 	CheckDlgButton(IDC_CHECK_LIMIT_TEST, BST_UNCHECKED);
 	m_bLimitTest = FALSE;
 	if (g_videoFileCap.isOpened())
@@ -1362,6 +1381,10 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 		{
 			CalibrateVerti();
 		}
+		if (R1.califlag == 3)
+		{
+			CalibrateAngle();
+		}
 	}
 	//if (nIDEvent == 6) {
 	//	StartLineSequence(LineDistance);
@@ -1475,6 +1498,14 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 	}
 	if (nIDEvent == 15) {	// ÏŞÎ»²âÊÔÄ£Ê½£º¶¨Ê±²ÉÑùÏŞÎ»¿ª¹Ø
 		LimitTestTick();
+	}
+	if (nIDEvent == 16) {	// ½Ç¶È±ê¶¨£º2¡ã ·Ö¶ÎĞı×ª£¬SelfRotate ·µ»Ø true ±íÊ¾µ½Î»
+		if (SelfRotate(R1.SetAngle, false))
+		{
+			KillTimer(16);
+			R1.isSelfRotate = false;
+			g_angleRotateDone = true;
+		}
 	}
 	CDialogEx::OnTimer(nIDEvent);  // µ÷ÓÃ»ùÀàµÄ OnTimer
 }
@@ -1710,10 +1741,251 @@ void CPage1Dlg::OnBnClickedButton18()	//	ÊúÖ±±ê¶¨
 	//vertidis.clear();
 	R1.VertiDis.clear();
 	R1.VertiPoints.clear();
-	R1.VertOut = 25.0;
+	R1.VertOut = 20.0;
 	// ±ê¶¨¿ªÊ¼ÏÈÍ£Ô¤ÀÀ£»case 0 È¡Ñù±¾ÆÚ¼ä¶ÀÕ¼¶¨Ê±Æ÷ 13£¬ÊúÖ±ÒÆ¶¯½×¶Î»á»Ö¸´Ô¤ÀÀÒÔ±ãÊµÊ±ÏÔÊ¾
 	PausePreviewTimer(this);
 	SetTimer(5, 1000, nullptr);	//¶¨Ê±Æ÷5Ö´ĞĞ±ê¶¨³ÌĞò
+}
+
+// Á½½»µãÁ¬ÏßµÄÇã½Ç£¨Í¼ÏñÏñËØ×ø±ê£¬¶È£©¡£ÈÎÒ»µã²»ÔÚ»­ÃæÄÚ»òÁ½µãÖØºÏÊ±·µ»Ø false¡£
+// Ö±ÏßÎŞ·½Ïò£¬½á¹û¹éÒ»µ½ (-90, 90]¡£
+static bool IntersectionPairAngle(const cv::Point2d& p1, const cv::Point2d& p2,
+	int imgW, int imgH, double& deg)
+{
+	if (!(p1.x > 0 && p1.y > 0 && p1.x < imgW && p1.y < imgH))
+		return false;
+	if (!(p2.x > 0 && p2.y > 0 && p2.x < imgW && p2.y < imgH))
+		return false;
+
+	const double dx = p2.x - p1.x;
+	const double dy = p2.y - p1.y;
+	if (std::hypot(dx, dy) < 1e-6)
+		return false;
+
+	deg = std::atan2(dy, dx) * 180.0 / CV_PI;
+	if (deg > 90.0)  deg -= 180.0;
+	if (deg <= -90.0) deg += 180.0;
+	return true;
+}
+
+// ½Ç¶È±ê¶¨°´Å¥£º×ª 2¡ã Í£Ò»´Î£¬Ã¿¶Î²É¼¯ 10 Ö¡£¬¹² 10 ¶Î£»Ã¿¶ÎÈ¡ÖĞ¼äÁ½Ö¡²ÎÓëÄâºÏ¡£
+void CPage1Dlg::OnBnClickedButtonAngleCali()
+{
+	UpdateData(TRUE);
+
+	// ÏÈÈ·ÈÏÏà»ú¿ÉÓÃ£¬±ÜÃâ²É¼¯Ê§°ÜÊ±»úÆ÷ÈËÒÑ¾­°××ª 2¡ã
+	if (!g_captureRunning.load())
+	{
+		AfxMessageBox(_T("ÉãÏñÍ·²É¼¯Î´Æô¶¯£¬ÇëÏÈµã»÷¡°¼ÓÔØÍ¼Ïñ¡±"));
+		return;
+	}
+	if (!EnsureCaptureReady(3000))
+	{
+		ReportCaptureNotReady("CalibrateAngle");
+		AfxMessageBox(_T("ÉãÏñÍ·Ã»ÓĞÊä³öÍ¼Ïñ£¬½Ç¶È±ê¶¨Î´¿ªÊ¼£¨Çë¼ì²éÏà»úÊÇ·ñ±»ÆäËû³ÌĞòÕ¼ÓÃ£©"));
+		return;
+	}
+
+	// ½ÇËÙ¶È 1¡ã/s£ºSelfRotate °´ ¦Ø=2v/Tread »ı·Ö£¬·´ËãÂÖËÙ v=¦Ø¡¤Tread/2
+	if (!g_angleCaliSpeedActive)
+	{
+		g_angleCaliSavedSpeed = m_speed;	// Ö»±£´æÒ»´Î£¬±ÜÃâÖØ¸´µã»÷Ê±°ÑÁÙÊ±Öµµ±Ô­Öµ
+		g_angleCaliSpeedActive = true;
+	}
+	m_speed = (CV_PI / 180.0) * Tread / 2.0;	// 1¡ã/s
+
+	R1.califlag = 3;	// ¶¨Ê±Æ÷ 5 ÖĞ·ÖÅÉµ½ CalibrateAngle
+	R1.Acaliflag = 3;	// ÏÈ×ª 2¡ã Í£ÏÂ£¬ÔÙ²ÉµÚÒ»×é
+	R1.calicnt = 0;
+	g_caliWaitRetry = 0;
+	g_anglePix.clear();
+	g_angleRobot.clear();
+	g_angleRotateDone = false;
+	R1.AnglePix.clear();
+	R1.AngleRobot.clear();
+	R1.isSelfRotate = false;
+	KillTimer(16);
+
+	if (g_angleCaliLog.is_open())
+		g_angleCaliLog.close();
+	g_angleCaliLog.open("ANGLECALIBRATE.txt", std::ios::out | std::ios::trunc);
+	if (g_angleCaliLog.is_open())
+		g_angleCaliLog << "group\trobotAngleDeg\tpixelAngleDeg\tselected\n";
+
+	// ÏÈ×ª 2¡ã Í£ÏÂ£¬ÔÙ²É¼¯µÚÒ»×é£¨Ö®ºóÃ¿×éÖ®¼äÍ¬Ñù×ª 2¡ã£©
+	R1.SetAngle = kAngleCaliStepDeg;
+	g_angleRotateDone = false;
+	SetTimer(16, 10, nullptr);
+	SetTimer(5, 200, nullptr);	// ½Ç¶È±ê¶¨×´Ì¬»ú
+}
+
+void CPage1Dlg::CalibrateAngle()
+{
+	switch (R1.Acaliflag)
+	{
+	case 0:
+	{
+		if (!g_captureRunning.load()) { ResumePreviewTimer(this); return; }
+		PausePreviewTimer(this);	// È¡Ö¡½×¶Î¶ÀÕ¼Ô¤ÀÀ¶¨Ê±Æ÷ 13
+
+		if (!EnsureCaptureReady(3000))	// Ïà»ú¸Õ´ò¿ª»¹Ã»³öÊ×Ö¡Ê±£¬µÈÏÂÒ»ÂÖ timer5 ÖØÊÔ
+		{
+			ReportCaptureNotReady("CalibrateAngle");
+			if (++g_caliWaitRetry <= 3) return;
+			g_caliWaitRetry = 0;
+			std::cout << "CalibrateAngle: Á¬Ğø¶à´Î²É¼¯Î´¾ÍĞ÷£¬ÖÕÖ¹±¾´Î½Ç¶È±ê¶¨" << std::endl;
+			ResumePreviewTimer(this);
+			KillTimer(16);
+			KillTimer(5);
+			if (g_angleCaliLog.is_open()) g_angleCaliLog.close();
+			R1.califlag = 0;
+			R1.Acaliflag = 0;
+			R1.isSelfRotate = false;
+			RestoreAngleCaliSpeed(m_speed);
+			AfxMessageBox(_T("ÉãÏñÍ·Ã»ÓĞÊä³öÍ¼Ïñ£¬½Ç¶È±ê¶¨ÒÑÖÕÖ¹£¨Çë¼ì²éÏà»úÊÇ·ñ±»ÆäËû³ÌĞòÕ¼ÓÃ£©"));
+			return;
+		}
+		g_caliWaitRetry = 0;
+
+		cv::Mat frame;
+		const DWORD settleMs = 150;	// ÓëÊúÖ±±ê¶¨Ò»ÖÂ£ºÃ¿´ÎÈ¡Ö¡Ç°¹Ì¶¨µÈ´ıÊ±³¤
+		g_anglePix.clear();
+		g_angleRobot.clear();
+
+		for (int i = 0; i < 10; ++i)	// Ò»×é 10 Ö¡
+		{
+			if (!WaitSettleFrame(frame, settleMs))
+			{
+				std::cout << "CalibrateAngle: µÈ´ıĞÂÖ¡³¬Ê±£¬Ìø¹ı±¾Ö¡" << std::endl;
+				continue;
+			}
+			const long long jobId = SubmitProcessFrame(frame);
+			cv::Point2d p1(0, 0), p2(0, 0);
+			cv::Mat display;
+			if (!WaitProcessIntersection(jobId, p1, p2, 2000, &display))
+			{
+				std::cout << "CalibrateAngle: µÈ´ıÊ¶±ğ½á¹û³¬Ê±£¬Ìø¹ı±¾Ö¡" << std::endl;
+				continue;
+			}
+			if (!display.empty())
+				ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+
+			const int w = display.empty() ? frame.cols : display.cols;
+			const int h = display.empty() ? frame.rows : display.rows;
+			double pixDeg = 0.0;
+			if (!IntersectionPairAngle(p1, p2, w, h, pixDeg))
+			{
+				std::cout << "CalibrateAngle: ±¾Ö¡Á½½»µãÎŞĞ§£¬Ìø¹ı" << std::endl;
+				continue;
+			}
+			g_anglePix.push_back(pixDeg);	// Á½½»µãÁ¬ÏßÇã½Ç
+			g_angleRobot.push_back(R1.AngleOut);	// µ±Ç°Ö¡»úÆ÷ÈË½Ç¶È
+		}
+
+		if (g_anglePix.size() < 2)
+		{
+			std::cout << "CalibrateAngle: µÚ " << (R1.calicnt + 1)
+				<< " ×éÓĞĞ§Ö¡²»×ã 2 Ö¡£¬ÖÕÖ¹±¾´Î½Ç¶È±ê¶¨" << std::endl;
+			ResumePreviewTimer(this);
+			KillTimer(16);
+			KillTimer(5);
+			if (g_angleCaliLog.is_open()) g_angleCaliLog.close();
+			R1.califlag = 0;
+			R1.Acaliflag = 0;
+			R1.isSelfRotate = false;
+			RestoreAngleCaliSpeed(m_speed);
+			AfxMessageBox(_T("½Ç¶È±ê¶¨È¡Ö¡Ê§°Ü£¬ÒÑÖÕÖ¹£¨Ïê¼û ANGLECALIBRATE ÈÕÖ¾£©"));
+			return;
+		}
+
+		// °´²É¼¯Ë³ĞòÈ¡ÖĞ¼äÁ½Ö¡£¨Å¼ÊıÈ¡ÕıÖĞÁ½Ö¡£¬ÆæÊıÈ¡ÖĞÎ»Êı¼°ÆäÇ°Ò»Ö¡£©
+		const size_t mid = g_anglePix.size() / 2;
+		const size_t sel1 = mid - 1;
+		const size_t sel2 = mid;
+		R1.AnglePix.push_back(g_anglePix[sel1]);
+		R1.AngleRobot.push_back(g_angleRobot[sel1]);
+		R1.AnglePix.push_back(g_anglePix[sel2]);
+		R1.AngleRobot.push_back(g_angleRobot[sel2]);
+
+		if (g_angleCaliLog.is_open())
+		{
+			for (size_t k = 0; k < g_anglePix.size(); ++k)
+				g_angleCaliLog << (R1.calicnt + 1) << "\t" << g_angleRobot[k]
+					<< "\t" << g_anglePix[k] << "\t"
+					<< ((k == sel1 || k == sel2) ? 1 : 0) << "\n";
+			g_angleCaliLog.flush();
+		}
+
+		std::cout << "CalibrateAngle µÚ " << (R1.calicnt + 1) << " ×éÍê³É: »úÆ÷ÈË½Ç¶È "
+			<< g_angleRobot[sel2] << " deg£¬ÖĞ¼äÁ½Ö¡Çã½Ç "
+			<< g_anglePix[sel1] << " / " << g_anglePix[sel2]
+			<< " deg£¨ÓĞĞ§Ö¡ " << g_anglePix.size() << "£©" << std::endl;
+
+		++R1.calicnt;
+		if (R1.calicnt >= 10)
+		{
+			R1.Acaliflag = 2;	// 10 ×é²ÉÍê£¬½øÈëÄâºÏ
+		}
+		else
+		{
+			// ÏÂÒ»¶Î£ºÔÙ×ª 2¡ã£¬ÓÉ¶¨Ê±Æ÷ 16 Çı¶¯ SelfRotate
+			R1.isSelfRotate = false;
+			R1.SetAngle = kAngleCaliStepDeg;
+			g_angleRotateDone = false;
+			ResumePreviewTimer(this);	// Ğı×ª½×¶Î»Ö¸´Ô¤ÀÀ
+			SetTimer(16, 10, nullptr);
+			R1.Acaliflag = 1;
+		}
+		break;
+	}
+	case 3:
+	{
+		// µÚÒ»×éÖ®Ç°ÏÈ×ª 2¡ã£¨ÓëÖ®ºóÃ¿¶ÎÒ»ÖÂ£©£¬µ½Î»ºó¿ªÊ¼È¡Ö¡
+		if (g_angleRotateDone)
+		{
+			g_angleRotateDone = false;
+			R1.Acaliflag = 0;
+		}
+		break;
+	}
+	case 1:
+	{
+		// µÈ´ı 2¡ã Ğı×ªµ½Î»£¨¶¨Ê±Æ÷ 16 ÔÚ SelfRotate ·µ»Ø true Ê±ÖÃÎ»±êÖ¾£©
+		if (g_angleRotateDone)
+		{
+			g_angleRotateDone = false;
+			R1.Acaliflag = 0;	// »Øµ½È¡Ö¡×´Ì¬
+		}
+		break;
+	}
+	case 2:
+	{
+		if (R1.AnglePix.size() < 2 || R1.AnglePix.size() != R1.AngleRobot.size())
+		{
+			std::cout << "CalibrateAngle: Ñù±¾²»×ã»ò³¤¶È²»Ò»ÖÂ£¬Ìø¹ıÄâºÏ" << std::endl;
+		}
+		else
+		{
+			// x = Á½½»µãÁ¬ÏßÏñËØÇã½Ç£¬y = »úÆ÷ÈË½Ç¶È£ºÓÃÓÚ°ÑÏñËØÇã½Ç»»Ëã³ÉÊµ¼Ê×ª½Ç
+			auto coefficients = LinearFit(R1.AnglePix, R1.AngleRobot, 'a');
+			R1.Angle_a = coefficients.first;
+			R1.Angle_b = coefficients.second;
+			std::cout << "CalibrateAngle ÄâºÏÍê³É: a=" << R1.Angle_a
+				<< ", b=" << R1.Angle_b << "£¨Ñù±¾ " << R1.AnglePix.size() << " ¸ö£©" << std::endl;
+		}
+		ResumePreviewTimer(this);
+		KillTimer(16);
+		KillTimer(5);
+		if (g_angleCaliLog.is_open()) g_angleCaliLog.close();
+		R1.califlag = 0;
+		R1.Acaliflag = 0;
+		R1.isSelfRotate = false;
+		RestoreAngleCaliSpeed(m_speed);
+		break;
+	}
+	default:
+		break;
+	}
 }
 
 void CPage1Dlg::CalibrateVerti()
@@ -1793,20 +2065,43 @@ void CPage1Dlg::CalibrateVerti()
 		sumy_rmv = removeOutliersIQRSmallSample(sumy);
 		std::cout << "CalibrateVerti ±¾ÂÖÓĞĞ§Ñù±¾ " << sumy_rmv.size() << " ¸ö" << std::endl;
 
-		for (int i = 0; i < sumy_rmv.size(); i++)
+		// Ö»È¡±¾ÂÖÕı³£Êı¾İ£¨sumy_rmv ±£³Ö²É¼¯Ë³Ğò£©ÖĞ¼äµÄÁ½¸ö²ÎÓëÄâºÏ£»
+		// ÆäÓàÕı³£Êı¾İÖ»ÓÃÓÚ IQR ÅĞ¶¨£¬²»ÔÙ×÷ÎªÄâºÏµã¡£
+		// Å¼Êı¸öÈ¡ÕıÖĞÁ½¸ö£»ÆæÊı¸öÈ¡ÖĞÎ»Êı¼°ÆäÇ°Ò»¸ö¡£
+		std::vector<double> fitVals;
+		if (sumy_rmv.size() >= 2)
 		{
-			R1.VertiPoints.push_back(sumy_rmv[i]);
-			R1.VertiDis.push_back(R1.VertOut - 25.0);
+			const size_t mid = sumy_rmv.size() / 2;
+			fitVals.push_back(sumy_rmv[mid - 1]);
+			fitVals.push_back(sumy_rmv[mid]);
+			std::cout << "CalibrateVerti ±¾ÂÖÈ¡ÖĞ¼äÁ½¸öÕı³£Êı¾İ: "
+				<< sumy_rmv[mid - 1] << ", " << sumy_rmv[mid]
+				<< "£¨Õı³£Ñù±¾ " << sumy_rmv.size() << " ¸ö£©" << std::endl;
+		}
+		else
+		{
+			fitVals = sumy_rmv;	// Õı³£Ñù±¾²»×ãÁ½¸öÊ±Ö»ÄÜÈ«²¿±£Áô
+		}
+
+		for (size_t i = 0; i < fitVals.size(); ++i)
+		{
+			R1.VertiPoints.push_back(fitVals[i]);
+			R1.VertiDis.push_back(R1.VertOut - 20.0);
 		}
 
 		Log.VertiCalibrateFile << "-----------------------" << "\n";
 		for (int i = 0; i < size(sumy_rmv); i++)
 		{
 			Log.VertiCalibrateFile << sumy_rmv[i] << "\t";
-			Log.VertiCalibrateFile << R1.VertOut - 25.0 << "\n";
+			Log.VertiCalibrateFile << R1.VertOut - 20.0 << "\n";
+		}
+		if (fitVals.size() == 2)
+		{
+			Log.VertiCalibrateFile << "middle2\t" << fitVals[0] << "\t"
+				<< fitVals[1] << "\tdist=" << R1.VertOut - 20.0 << "\n";
 		}
 		//pointy.push_back(accumulate(sumy_rmv.begin(), sumy_rmv.end(), 0.0) / sumy_rmv.size());
-		//vertidis.push_back(R1.VertOut - 25.0);
+		//vertidis.push_back(R1.VertOut - 20.0);
 		
 		sumy.clear();
 		sumy_rmv.clear();
@@ -2402,7 +2697,7 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	{
 		R1.isVertiMove = true;
 		//R1.TargetVertOut = R1.VertOut + vertitemp;
-		R1.TargetVertOut = R1.VertOut + distance;
+		R1.TargetVertOut = R1.VertOut - distance;
 
 		if (enableCamera)	// ÊÇ·ñÂ¼ÊÓÆµ¿ÉÑ¡£¬Ä¬ÈÏ²»Â¼
 		camera.OpenFile(R1.VertOut, R1.TargetVertOut);
@@ -2425,7 +2720,7 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	// ¼ÆËã¾«È·Ê±¼ä¼ä¸ô£¨Ãë£©
 	double elapsed = static_cast<double>(currentTime.QuadPart - m_lastTime13.QuadPart) / static_cast<double>(m_frequency.QuadPart);
 	m_lastTime13 = currentTime;  // ¸üĞÂÉÏ´Î´¥·¢Ê±¼ä
-	R1.VertOut = R1.VertOut - elapsed*R1.LinearV[Vert];
+	R1.VertOut = R1.VertOut + elapsed*R1.LinearV[Vert];
 
 	char dat[100];
 	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f", R1.AngleOut, R1.VertOut, R1.HoriOut, X0);//½«¸ñÊ½»¯×Ö·û´®Ğ´ÈëÊı×édat
@@ -2433,7 +2728,7 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
 	//UpdateData(FALSE);
 
-	if ((distance > 0 && R1.VertOut >= R1.TargetVertOut) || (distance < 0 && R1.VertOut <= R1.TargetVertOut) || abs(R1.VertOut - R1.TargetVertOut) < 0.05)
+	if ((distance > 0 && R1.VertOut <= R1.TargetVertOut) || (distance < 0 && R1.VertOut >= R1.TargetVertOut) || abs(R1.VertOut - R1.TargetVertOut) < 0.05)
 	{
 		R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
 		R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
@@ -3108,7 +3403,7 @@ void CPage1Dlg::OnBnClickedButton16()
 {
 	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	UpdateData(TRUE);		// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
-	vertitemp = CalculateVerti();
+	vertitemp = -CalculateVerti();
 	R1.isVertiMove = false;	// ÖØÖÃË®Æ½ÒÆ¶¯×´Ì¬
 	SetTimer(11, 1, nullptr);
 	CString mm_text;		//	¸üĞÂ¿Ø¼şÖµ

@@ -102,6 +102,9 @@ public:	// 以下是后来添加的
 	double Hori_b;
 	double Verti_a;
 	double Verti_b;	//	竖直拟合系数 y=ax+b，其中x是75°直线与y=480交点的横坐标，y是距离
+	vector<double> AnglePix, AngleRobot;	// 角度标定：每帧两交点连线倾角 / 对应机器人角度
+	double Angle_a;	// 角度拟合系数 y=ax+b，x=两交点连线倾角(度)，y=机器人角度(度)
+	double Angle_b;
 	enum State
 	{ 
 		ScanTurnFlag,
@@ -132,6 +135,7 @@ public:	// 以下是后来添加的
 	int califlag;
 	int Hcaliflag;
 	int Vcaliflag;
+	int Acaliflag;
 	int calicnt;
 	int scanflag;
 	bool scanbool;

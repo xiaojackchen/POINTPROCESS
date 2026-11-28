@@ -69,6 +69,7 @@ private:
 	void FindInitial();
 	void CalibrateHori();
 	void CalibrateVerti();
+	void CalibrateAngle();			// 角度标定状态机（定时器 5 / 16）
 	int Scan(bool dir);
 	void LimitTestTick();			// 限位测试模式：定时读取限位开关并刷新状态
 	unsigned char m_lastLimitMask;	// 上次已提示过的限位触发掩码，bit0..4 = 后/中/前/上/下
@@ -110,6 +111,7 @@ public:
 	afx_msg void OnBnClickedCheckLimitTest();	// 限位测试模式勾选/取消
 	afx_msg void OnBnClickedButtonVertTest();	// 竖直测试：弹出实时显示 R1.VertOut 的窗口
 	afx_msg void OnBnClickedButtonHoughLine();	// 调试：显示竖直标定用的 75° Hough 直线
+	afx_msg void OnBnClickedButtonAngleCali();	// 角度标定：转 2° 停一次，采集拟合
 	afx_msg void OnEnChangeEdit10();
 	afx_msg void OnEnChangeEditFixedX();	// 固定点 X 像素坐标（Edit Control）
 	afx_msg void OnEnChangeEditFixedY();	// 固定点 Y 像素坐标（Edit Control）
