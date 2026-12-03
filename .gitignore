@@ -30,5 +30,12 @@ x86/
 *.log
 debug_log.txt
 
-# 若 HORICALIBRATE.txt 是运行时生成的，取消下一行注释
-# HORICALIBRATE.txt
+# 标定/运行数据（本机生成，不纳入版本管理）
+HORICALIBRATE.txt
+ANGLECALIBRATE.txt
+CtrlLog.txt
+*.avi
+fit_*.png
+
+# IDE
+.idea/
