@@ -1,37 +1,34 @@
-# Visual Studio  Rider
-.vs
-.vscode
-.user
-.suo
-.sdf
-.opensdf
-.VC.db
-.VC.VC.opendb
-ipch
+# Visual Studio 自动生成 / 缓存
+*.sdf
+*.opensdf
+*.suo
+*.user
+*.VC.db
+*.aps
+ipch/
+.vs/
+
+# 备份文件
+*.bak
+*.bak_*
+*.orig
 
 # 编译产物
-[Dd]ebug
-[Rr]elease
-x64
-x86
-[Aa]rm
-[Aa]rm64
-[Bb]in
-[Oo]bj
-out
-build
-.obj
-.exe
-.dll
-.pdb
-.lib
-.exp
+Debug/
+Release/
+x64/
+x86/
+*.obj
+*.pdb
+*.tlog
+*.exe
+*.dll
+*.lib
+*.ilk
 
-# Rider  JetBrains
-.idea
-.sln.iml
+# 日志
+*.log
+debug_log.txt
 
-# 系统
-Thumbs.db
-Desktop.ini
-.DS_Store
+# 若 HORICALIBRATE.txt 是运行时生成的，取消下一行注释
+# HORICALIBRATE.txt
