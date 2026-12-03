@@ -209,14 +209,14 @@ void ImgTask::roiProcess(ImgData& data)
         }
     }
 
-    // 精修中心：上一帧生效的两个交点（索引固定对应 P1、P2）
-    Point2d centers[2] = { data.lastIntersection, data.lastIntersection2 };
-    if (!isPointValid(centers[0], data.inputcolor) && data.current_interPoint.size() > 0) {
-        centers[0] = data.current_interPoint[0];
-    }
-    if (!isPointValid(centers[1], data.inputcolor) && data.current_interPoint.size() > 1) {
-        centers[1] = data.current_interPoint[1];
-    }
+    // 精修中心：每个槽位只用自己的「最近一次有效值」lastIntersection / lastIntersection2，
+    // 索引与 P1/P2 严格对应。
+    // 原来还拿 current_interPoint 兜底，但它是「本帧有效的点」按 push 顺序压进去的，
+    // 元素下标并不对应 P1/P2：一旦 P1 无效而 P2 有效，current_interPoint[0] 拿到的其实是
+    // P2，会把 P1 的精修框建到 P2 的位置上，精修结果直接跑偏。
+    // 这里不再跨槽位借用：last 无效（初值 (0,0)，isPointValid 判为假）就不精修，
+    // 由下面的循环 continue 后沿用 Hough 结果。
+    const Point2d centers[2] = { data.lastIntersection, data.lastIntersection2 };
 
     if (use_roi) {
         // 已锁定：只处理 ROI 条带
@@ -246,9 +246,9 @@ void ImgTask::roiProcess(ImgData& data)
     };
     static const RefineBoxOffset kRefineOffset[2] = {
         // P1：下区域偏交点右侧（cx+5 ~ cx+25）
-        { -10,  10, -150,  -5,    0,  25,   5, 150 },
+        { -20,  10, -150,  -5,    -5,  25,   5, 150 },
         // P2：上区域左侧多留 10px，下区域偏交点左侧（cx-25 ~ cx）
-        { -20,  10, -150,  -5,  -25,  0,   5, 150 },
+        { -20,  10, -150,  -5,  -25,  5,   5, 150 },
     };
 
     Point2d* targets[2] = { &data.intersection, &data.intersection2 };
@@ -268,6 +268,19 @@ void ImgTask::roiProcess(ImgData& data)
         const int up_y0 = cy + off.up_y0, up_y1 = cy + off.up_y1;
         const int lo_x0 = cx + off.lo_x0, lo_x1 = cx + off.lo_x1;
         const int lo_y0 = cy + off.lo_y0, lo_y1 = cy + off.lo_y1;
+
+        // 把这两块框记进 data，供 DrawVideoOverlay 画到画面上；
+        // 与下面传进 createRoiMasks 的是同一组值，画出来的一定是真正参与拟合的区域。
+        // 放在建掩膜之前置 valid：掩膜创建失败时框照样能画出来，便于看偏移量调得对不对
+        data.refine_box[k].up_x0 = up_x0;
+        data.refine_box[k].up_x1 = up_x1;
+        data.refine_box[k].up_y0 = up_y0;
+        data.refine_box[k].up_y1 = up_y1;
+        data.refine_box[k].lo_x0 = lo_x0;
+        data.refine_box[k].lo_x1 = lo_x1;
+        data.refine_box[k].lo_y0 = lo_y0;
+        data.refine_box[k].lo_y1 = lo_y1;
+        data.refine_box[k].valid = true;
 
         const bool masks_ok = roi.createRoiMasks(data.inputcolor, data.global_skeleton,
                            up_y0, up_y1,      // 上区域 y 范围

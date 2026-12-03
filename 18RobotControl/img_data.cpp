@@ -10,14 +10,14 @@ void ImgData::clear(){
 	// 纵向全高）取条带并锁定；锁定后每帧沿用，不再重算。未锁定时 ROI 关闭，整图正常处理。
 	if (!inputcolor.empty()) {
 		if (roi_locked) {
-			// 已锁定：roi_region 保持不动
+			// 已锁定：roi_region 保持不变，继续沿用上一帧的条带
 		}
 		else if (current_interPoint.size() >= 2) {
-			double left = current_interPoint.front().x - 160.0;
-			double right = current_interPoint.front().x + 160.0;
+			double left = current_interPoint.front().x - 140.0;
+			double right = current_interPoint.front().x + 140.0;
 			for (size_t i = 1; i < current_interPoint.size(); ++i) {
-				left = std::min(left, current_interPoint[i].x - 160.0);
-				right = std::max(right, current_interPoint[i].x + 160.0);
+				left = std::min(left, current_interPoint[i].x - 140.0);
+				right = std::max(right, current_interPoint[i].x + 140.0);
 			}
 
 			int roi_left = std::max(0, (int)std::floor(left));
@@ -66,4 +66,8 @@ void ImgData::clear(){
     lower_roi = cv::Mat();
     final_lines1.clear();
     final_lines2.clear();
+    // 精修框每帧重建：本帧没走 roiProcess 或建框失败时 valid 保持 false，
+    // 避免上一帧的框残留，导致叠加显示与本帧结果对不上
+    refine_box[0] = RefineBox();
+    refine_box[1] = RefineBox();
 }

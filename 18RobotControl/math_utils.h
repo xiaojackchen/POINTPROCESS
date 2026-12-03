@@ -43,6 +43,8 @@ std::pair<double, double> LinearFit(const std::vector<double>& xData, const std:
 void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& yData,
 	const std::pair<double, double>& coefficients,
 	const std::string& title = "Linear Fit",
-	int W = 800, int H = 600);
+	int W = 800, int H = 600,
+	bool show = true,
+	const std::string& saveName = "");
 
 #endif // MATH_UTILS_H

@@ -27,6 +27,17 @@ public:
     // 顺序固定 0 = 近垂直线、1 = 斜线；精修成功时存拟合结果，否则存 Hough 结果；
     // 方向为零表示该线本帧没检测到，绘制时跳过
     std::vector<cv::Vec4f> final_lines1, final_lines2;
+    // 交点精修框：roiProcess 里每个交点用来做 RANSAC 重拟合的两块搜索区域（图像坐标）
+    //   up_* = 交点上方的近垂直线区域，lo_* = 交点下方的斜线区域
+    // 只供 DrawVideoOverlay 叠加显示，不参与计算；valid == false 表示该点本帧没建框
+    // （没有精修中心，或本帧走的不是 roiProcess 流程，比如首帧）
+    struct RefineBox {
+        int up_x0 = 0, up_x1 = 0, up_y0 = 0, up_y1 = 0;
+        int lo_x0 = 0, lo_x1 = 0, lo_y0 = 0, lo_y1 = 0;
+        bool valid = false;
+    };
+    RefineBox refine_box[2];   // 下标 0 = 第一交点 P1，1 = 第二交点 P2
+
     // img_lines.h的成员变量
     std::vector<cv::Point2d> intersectionPoints, intersectionPoints1, intersectionPoints2, current_interPoint, previous_interPoint;
     Vec4i inclined_line, vertical_line;

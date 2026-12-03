@@ -88,5 +88,5 @@ void img_thinning::zhangSuenThinning(cv::Mat& src, cv::Mat& dst) {
 
     // 8. 直接输出到dst，避免额外克隆
     thinned.convertTo(dst, CV_8UC1, 255);
-    if (g_showImageDebug) cv::imshow("thinned", dst);
+    //if (g_showImageDebug) cv::imshow("thinned", dst);
 }

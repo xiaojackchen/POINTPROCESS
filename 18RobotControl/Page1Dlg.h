@@ -60,8 +60,6 @@ private:
 	bool Hori_Move(double distance, bool enableCamera = false);
 	bool Verti_Move(double distance, bool enableCamera = false);
 	bool SelfRotate(double SetAngle, bool enableCamera = false);
-	void RobotScanAdaptive();
-	void CalculateAngle(vector<Point2d>& PosTemp, vector<double>& angles);
 	double CalculateHori();
 	double CalculateVerti();
 	double CalculateAngleOffset();	// 初始角度：按角度标定方程计算当前偏离角度
@@ -69,10 +67,15 @@ private:
 	void CalibrateHori();
 	void CalibrateVerti();
 	void CalibrateAngle();			// 角度标定状态机（定时器 5 / 16）
-	int Scan(bool dir);
 	void LimitTestTick();			// 限位测试模式：定时读取限位开关并刷新状态
 	unsigned char m_lastLimitMask;	// 上次已提示过的限位触发掩码，bit0..4 = 后/中/前/上/下
 	double m_vTopVertOut;			// 竖直段顶到上限位时的 VertOut，作为向下回缩 35mm 的基准
+
+	// ---- 标定流程询问 + 标定结果持久化（exe 目录下 CaliData\）----
+	void LoadCalibrationData();								// 启动时载入上次标定结果，供初始复位使用
+	void SaveCalibrationData();								// 每次标定完成后保存拟合数据
+	bool AskCalibrationAction(int axis, LPCTSTR axisName);	// 统一询问：是否查看标定图 → 是否重新标定
+	bool ShowLatestFitImage(int axis);						// 显示该轴最新拟合图；没有图时返回 false
 
 	LARGE_INTEGER m_lastTime7;   // 机器人旋转时定时器的上次触发时间
 	double m_speed;
@@ -111,6 +114,7 @@ public:
 	afx_msg void OnBnClickedButtonVertTest();	// 竖直测试：弹出实时显示 R1.VertOut 的窗口
 	afx_msg void OnBnClickedButtonHoughLine();	// 调试：显示竖直标定用的 75° Hough 直线
 	afx_msg void OnBnClickedButtonAngleCali();	// 角度标定：转 2° 停一次，采集拟合
+	afx_msg void OnBnClickedButtonRoiDebug();	// 调试：跑一遍 ROI 预处理链，弹出 roipreprocessImage 的中间结果
 	afx_msg void OnEnChangeEdit10();
 	afx_msg void OnEnChangeEditFixedX();	// 固定点 X 像素坐标（Edit Control）
 	afx_msg void OnEnChangeEditFixedY();	// 固定点 Y 像素坐标（Edit Control）

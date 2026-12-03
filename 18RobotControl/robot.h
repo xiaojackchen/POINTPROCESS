@@ -95,8 +95,6 @@ public:	// 以下是后来添加的
 	double SetAngle;
 	double SetHoriDis;
 	double SetVertiDis;
-	vector<Point2d> PosTemp, PosTempKF;		//	存储检测到的坐标点
-	vector<double> angles, anglesKF;		//	坐标点对应的角度
 	vector<double> HoriPoints, HoriDis, VertiPoints, VertiDis;
 	double Hori_a;	//	水平拟合系数 y=ax+b，其中x是点的x坐标，y是距离
 	double Hori_b;
@@ -107,19 +105,15 @@ public:	// 以下是后来添加的
 	double Angle_b;
 	enum State
 	{ 
-		ScanTurnFlag,
-		Scan,
-		MinTurnFlag,
-		Min,
-		TurnNormalTurnFlag,
-		TurnNormal,
-		HoriMovePrevFlag,
-		HoriMoveFlag,
-		VertiMovePrevFlag,
-		VertiMoveFlag,
+		AngleInitPrev,	// 角度回零：预备
+		AngleInitMove,	// 角度回零：移动中
+		VertiInitPrev,	// 竖直回零：初始位置
+		VertiInitMove,	// 竖直回零：移动中
+		HoriInitPrev,	// 水平回零：初始位置
+		HoriInitMove,	// 水平回零：移动中
 		End
 	};
-	State FindInitialState;	// 「初始焊点」按钮的状态机（定时器 9 → FindInitial）
+	State FindInitialState;	// 回零状态机当前状态（9 个 FindInitial 分支用）
 
 	// 标志位
 	//Camera camera;
@@ -136,9 +130,6 @@ public:	// 以下是后来添加的
 	int Vcaliflag;
 	int Acaliflag;
 	int calicnt;
-	int scanflag;
-	bool scanbool;
-	int trend;
 	
 
 	//新增部分

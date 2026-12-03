@@ -22,6 +22,8 @@
 #include <atomic>
 #include <thread>
 #include <mutex>
+#include <ctime>
+#include <cstdlib>
 
 #include "camera.h"
 #include "math_utils.h"
@@ -37,7 +39,6 @@ cv::VideoCapture cap(0); // ´ò¿ªÄ¬ÈÏÉãÏñÍ·
 Camera camera;	//	´´½¨Ïà»ú¶ÔÏó
 FileUtils Log;
 ImgData framedata;
-ImgData framedata1;
 ImgTask task;
 
 // ÊµÊ±Ô¤ÀÀ / ÊÓÆµ²¥·Å¹²ÓÃµÄÊ¶±ğ×´Ì¬¡£ÕâÁ½¸ö¶ÔÏóÖ»¹éÍ¼Ïñ´¦ÀíÏß³ÌËùÓĞ£¨¼ûÏÂÃæµÄ¹¤×÷Ïß³Ì¶Î
@@ -58,6 +59,7 @@ static std::atomic<int> g_fixedPointY(-1);
 
 // ½Ç¶È±ê¶¨£ºµ±Ç°×éÃ¿Ö¡µÄ¡°Á½½»µãÁ¬ÏßÇã½Ç / »úÆ÷ÈË½Ç¶È¡±£¬ÒÔ¼° 2¡ã ·Ö¶ÎĞı×ªÍê³É±êÖ¾
 static std::vector<double> g_anglePix, g_angleRobot;
+static std::vector<double> g_anglePixAll, g_angleRobotAll;	// È«²¿Ö¡£¨Ã¿×é×î¶à 10 µã£©
 static bool g_angleRotateDone = false;
 static std::ofstream g_angleCaliLog;
 static const double kAngleCaliStepDeg = 2.0;	// Ã¿¶ÎĞı×ª½Ç¶È£¨¶È£©
@@ -654,6 +656,7 @@ CPage1Dlg::CPage1Dlg(CWnd* pParent /*=NULL*/)	// CPage1Dlg ÀàµÄ¹¹Ôìº¯ÊıÊµÏÖ£¬ÓÃÓ
 {
 	StartCaptureThread();	// ²É¼¯Ïß³Ì£ºÈ«³ÌĞòÎ¨Ò»·ÃÎÊ cap µÄµØ·½
 	StartProcessThread();	// Í¼Ïñ´¦ÀíÏß³Ì£ºÊ¶±ğ / Hough / ÄâºÏ¶¼ÔÚÕâÌõÏß³ÌÉÏÅÜ
+	LoadCalibrationData();	// ÔØÈëÉÏ´Î±ê¶¨µÄÄâºÏÊı¾İ£º¹Ø»úÔÙÆô¶¯ºóÈÔ¿ÉÖ±½Ó³õÊ¼¸´Î»
 }
 
 CPage1Dlg::~CPage1Dlg()
@@ -796,6 +799,8 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_CHECK_LIMIT_TEST, &CPage1Dlg::OnBnClickedCheckLimitTest)
 	ON_BN_CLICKED(IDC_BUTTON_VERT_TEST, &CPage1Dlg::OnBnClickedButtonVertTest)
 	ON_BN_CLICKED(IDC_BUTTON_HOUGH_LINE, &CPage1Dlg::OnBnClickedButtonHoughLine)
+
+	ON_BN_CLICKED(IDC_BUTTON_ROI_DEBUG, &CPage1Dlg::OnBnClickedButtonRoiDebug)
 END_MESSAGE_MAP()
 // ÈÕÖ¾Ğ´Èë½Ó¿Ú
 bool WriteToLogEnd(const CString& filePath, const CString& message){
@@ -820,6 +825,232 @@ bool WriteToLogEnd(const CString& filePath, const CString& message){
 CSerialPort Port1;//´®¿Ú¶ÔÏó
 CSerialPort Port2;//´®¿Ú¶ÔÏó
 Robot R1;//»úÆ÷ÈË¶ÔÏó
+
+// ============================================================================
+// ±ê¶¨½á¹û³Ö¾Ã»¯ + ±ê¶¨°´Å¥Í³Ò»Ñ¯ÎÊ
+// ¢Ù µã»÷ÈÎÒ»±ê¶¨°´Å¥ÏÈÎÊ¡°ÊÇ·ñ²é¿´±ê¶¨Í¼£¿¡±£¬¿´Í¼Ôò½áÊø£»²»¿´Í¼ÔÙÎÊ¡°ÊÇ·ñÖØĞÂ±ê¶¨£¿¡±¡£
+// ¢Ú Ã¿´Î±ê¶¨Íê³Éºó°Ñ±¾´ÎÄâºÏÏµÊıºÍ×îĞÂÄâºÏÍ¼´æµ½ exe Ä¿Â¼ÏÂµÄ CaliData\£¬
+//    ÏÂ´ÎÆô¶¯×Ô¶¯¶Á»Ø£¬ÊúÖ±³õÊ¼ / Ë®Æ½³õÊ¼ / ³õÊ¼½Ç¶È / ³õÊ¼º¸µã£¨³õÊ¼¸´Î»£©
+//    Ö±½ÓÑØÓÃÉÏÒ»´ÎµÄÄâºÏ·½³Ì£¬²»±ØÖØĞÂ±ê¶¨¡£
+// ÎÄ¼ş£ºCaliData\calibration.txt   Èı×éÄâºÏÏµÊı£¨¸÷Öá¶ÀÁ¢£¬±ê¶¨ÄÄÖáÖ»¸üĞÂÄÄÖá£©
+//       CaliData\fit_hori.png      Ë®Æ½±ê¶¨×îĞÂÄâºÏÍ¼
+//       CaliData\fit_vert.png      ÊúÖ±±ê¶¨×îĞÂÄâºÏÍ¼
+//       CaliData\fit_angle.png     ½Ç¶È±ê¶¨×îĞÂÄâºÏÍ¼£¨Áíº¬ fit_angle_10.png ²Î¿¼Í¼£©
+// ============================================================================
+static bool g_horiCaliValid = false;	// ±¾½ø³ÌÊÇ·ñÒÑÓĞË®Æ½ÄâºÏÏµÊı£¨±¾´Î±ê¶¨µÃµ½»òÉÏ´ÎÒÅÁô£©
+static bool g_vertiCaliValid = false;	// Í¬ÉÏ£¬ÊúÖ±
+// ´ÅÅÌÉÏÊÇ·ñÒÑÓĞÒ»·İ¿ÉÓÃµÄ½Ç¶ÈÄâºÏÊı¾İ¡£g_angleCaliValid »áÔÚÖØĞÂ±ê¶¨¿ªÊ¼Ê±±»Çåµô£¬
+// ÓÃËüµ¥¶À¼ÇÒ»·İ£¬±ÜÃâÒ»´ÎÊ§°ÜµÄÖØ±ê¶¨°ÑÉÏ´Î³É¹¦µÄ½Ç¶ÈÊı¾İÔÚÎÄ¼şÀï±ê³ÉÎŞĞ§¡£
+static bool g_angleCaliStored = false;
+
+static const int kCaliAxisHori = 0;
+static const int kCaliAxisVerti = 1;
+static const int kCaliAxisAngle = 2;
+
+// exe ËùÔÚÄ¿Â¼£º²»ÒÀÀµ½ø³Ìµ±Ç°¹¤×÷Ä¿Â¼£¬´Ó×ÊÔ´¹ÜÀíÆ÷»ò VS Æô¶¯¶¼Ö¸ÏòÍ¬Ò»·İÊı¾İ
+static std::wstring GetExeDirW()
+{
+	wchar_t path[MAX_PATH] = { 0 };
+	const DWORD n = ::GetModuleFileNameW(nullptr, path, MAX_PATH);
+	if (n == 0 || n >= (DWORD)MAX_PATH) return std::wstring(L".");
+	std::wstring full(path, n);
+	const size_t pos = full.find_last_of(L"\\/");
+	return (pos == std::wstring::npos) ? std::wstring(L".") : full.substr(0, pos);
+}
+
+static std::wstring GetCaliDirW()
+{
+	std::wstring dir = GetExeDirW() + L"\\CaliData";
+	if (::CreateDirectoryW(dir.c_str(), nullptr) == FALSE &&
+		::GetFileAttributesW(dir.c_str()) == INVALID_FILE_ATTRIBUTES)
+	{
+		// exe Ä¿Â¼²»¿ÉĞ´£¨ÀıÈç·ÅÔÚÖ»¶Á¹²ÏíÄ¿Â¼£©£ºÍË»Ø½ø³Ìµ±Ç°Ä¿Â¼£¬±£Ö¤±ê¶¨½á¹ûÈÔÄÜÂäÅÌ
+		wchar_t cwd[MAX_PATH] = { 0 };
+		if (::GetCurrentDirectoryW(MAX_PATH, cwd) > 0)
+		{
+			dir = std::wstring(cwd) + L"\\CaliData";
+			::CreateDirectoryW(dir.c_str(), nullptr);
+		}
+	}
+	return dir;
+}
+
+static std::wstring GetCaliFileW() { return GetCaliDirW() + L"\\calibration.txt"; }
+static std::wstring GetCaliImageW(const wchar_t* name) { return GetCaliDirW() + L"\\" + name; }
+
+// È¥µôÊ×Î²¿Õ°×£¨º¬ \r£©£¬ÓÃÓÚ½âÎö key=value
+static std::string TrimAscii(const std::string& s)
+{
+	const size_t b = s.find_first_not_of(" \t\r\n");
+	if (b == std::string::npos) return std::string();
+	const size_t e = s.find_last_not_of(" \t\r\n");
+	return s.substr(b, e - b + 1);
+}
+
+// °Ñ plotLinearFit Ğ´ÔÚµ±Ç°Ä¿Â¼µÄÄâºÏÍ¼¸´ÖÆÒ»·İµ½ CaliData\£¨Í¬Ãû¸²¸Ç£¬×÷Îª¡°×îĞÂÄâºÏÍ¼¡±£©
+static bool PersistFitImage(const wchar_t* name)
+{
+	if (::CopyFileW(name, GetCaliImageW(name).c_str(), FALSE) == FALSE)
+	{
+		std::cout << "ÄâºÏÍ¼¸´ÖÆµ½ CaliData Ê§°Ü£¨µ±Ç°Ä¿Â¼Î´Éú³ÉÄâºÏÍ¼£©" << std::endl;
+		return false;
+	}
+	return true;
+}
+
+// Æô¶¯Ê±µ÷ÓÃ£º°ÑÉÏ´Î±£´æµÄÄâºÏÏµÊıĞ´»Ø R1£¬²¢ÖÃºÃ¸÷ÖáµÄÓĞĞ§±êÖ¾
+void CPage1Dlg::LoadCalibrationData()
+{
+	std::ifstream in(GetCaliFileW().c_str());
+	if (!in.is_open())
+	{
+		std::cout << "Ã»ÓĞÀúÊ·±ê¶¨Êı¾İ(CaliData\\calibration.txt)£¬³õÊ¼¸´Î»ĞèÏÈÍê³É±ê¶¨" << std::endl;
+		return;
+	}
+
+	double ha = 0.0, hb = 0.0, va = 0.0, vb = 0.0, aa = 0.0, ab = 0.0;
+	bool hValid = false, vValid = false, aValid = false;
+
+	std::string line;
+	while (std::getline(in, line))
+	{
+		line = TrimAscii(line);
+		if (line.empty() || line[0] == '#') continue;
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		const std::string key = TrimAscii(line.substr(0, eq));
+		const std::string val = TrimAscii(line.substr(eq + 1));
+
+		if (key == "hori_valid")       hValid = (std::atoi(val.c_str()) != 0);
+		else if (key == "hori_a")      ha = std::atof(val.c_str());
+		else if (key == "hori_b")      hb = std::atof(val.c_str());
+		else if (key == "verti_valid") vValid = (std::atoi(val.c_str()) != 0);
+		else if (key == "verti_a")     va = std::atof(val.c_str());
+		else if (key == "verti_b")     vb = std::atof(val.c_str());
+		else if (key == "angle_valid") aValid = (std::atoi(val.c_str()) != 0);
+		else if (key == "angle_a")     aa = std::atof(val.c_str());
+		else if (key == "angle_b")     ab = std::atof(val.c_str());
+	}
+	in.close();
+
+	// Ö»ÓĞ±ê¶¨¹ıµÄÖá²Å¸²¸Ç£ºÈ±Ê§µÄÖá±£³Ö 0£¬½çÃæĞĞÎªÓëÊ×´ÎÔËĞĞÒ»ÖÂ
+	if (hValid) { R1.Hori_a = ha;  R1.Hori_b = hb;  g_horiCaliValid = true; }
+	if (vValid) { R1.Verti_a = va; R1.Verti_b = vb; g_vertiCaliValid = true; }
+	if (aValid) { R1.Angle_a = aa; R1.Angle_b = ab; g_angleCaliValid = true; }
+	if (aValid) g_angleCaliStored = true;
+
+	std::cout << "ÒÑÔØÈëÉÏ´Î±ê¶¨Êı¾İ: Ë®Æ½" << (hValid ? "ÓĞĞ§" : "ÎŞ")
+		<< "(a=" << R1.Hori_a << ", b=" << R1.Hori_b << ")"
+		<< " ÊúÖ±" << (vValid ? "ÓĞĞ§" : "ÎŞ")
+		<< "(a=" << R1.Verti_a << ", b=" << R1.Verti_b << ")"
+		<< " ½Ç¶È" << (aValid ? "ÓĞĞ§" : "ÎŞ")
+		<< "(a=" << R1.Angle_a << ", b=" << R1.Angle_b << ")" << std::endl;
+}
+
+// Ã¿´Î±ê¶¨Íê³Éºóµ÷ÓÃ£º¸²¸ÇĞ´ÈëÈıÖáÄâºÏÊı¾İ£¨Î´±ê¶¨µÄÖáÑØÓÃÄÚ´æÖĞµÄ¾ÉÖµ£©
+void CPage1Dlg::SaveCalibrationData()
+{
+	std::ofstream out(GetCaliFileW().c_str(), std::ios::out | std::ios::trunc);
+	if (!out.is_open())
+	{
+		std::cout << "±ê¶¨Êı¾İ±£´æÊ§°Ü£¨CaliData Ä¿Â¼²»¿ÉĞ´£©" << std::endl;
+		return;
+	}
+
+	const time_t now = ::time(nullptr);
+	tm tmv = {};
+	localtime_s(&tmv, &now);
+	char stamp[32] = { 0 };
+	std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
+
+	out << "# 18RobotControl ±ê¶¨½á¹û£ºÃ¿´Î±ê¶¨Íê³Éºó×Ô¶¯¸²¸Ç£¬³ÌĞòÆô¶¯Ê±×Ô¶¯ÔØÈë\n";
+	out << "saved_at=" << stamp << "\n";
+	out << std::setprecision(12);
+	out << "hori_valid=" << (g_horiCaliValid ? 1 : 0) << "\n";
+	out << "hori_a=" << R1.Hori_a << "\n";
+	out << "hori_b=" << R1.Hori_b << "\n";
+	out << "hori_n=" << R1.HoriPoints.size() << "\n";
+	out << "verti_valid=" << (g_vertiCaliValid ? 1 : 0) << "\n";
+	out << "verti_a=" << R1.Verti_a << "\n";
+	out << "verti_b=" << R1.Verti_b << "\n";
+	out << "verti_n=" << R1.VertiPoints.size() << "\n";
+	out << "angle_valid=" << ((g_angleCaliValid || g_angleCaliStored) ? 1 : 0) << "\n";
+	out << "angle_a=" << R1.Angle_a << "\n";
+	out << "angle_b=" << R1.Angle_b << "\n";
+	out << "angle_n=" << R1.AnglePix.size() << "\n";
+	out << "# ×îĞÂÄâºÏÍ¼£¨Óë±¾ÎÄ¼şÍ¬Ä¿Â¼£©\n";
+	out << "hori_img=fit_hori.png\n";
+	out << "verti_img=fit_vert.png\n";
+	out << "angle_img=fit_angle.png\n";
+	out << "# ±¾´Î²ÎÓëÄâºÏµÄÊı¾İµã£¨x,y£©£¬Ö»×÷Áôµµ£¬ÔØÈëÊ±ºöÂÔ\n";
+	for (size_t i = 0; i < R1.HoriPoints.size() && i < R1.HoriDis.size(); ++i)
+		out << "hori_point=" << R1.HoriPoints[i] << "," << R1.HoriDis[i] << "\n";
+	for (size_t i = 0; i < R1.VertiPoints.size() && i < R1.VertiDis.size(); ++i)
+		out << "verti_point=" << R1.VertiPoints[i] << "," << R1.VertiDis[i] << "\n";
+	for (size_t i = 0; i < R1.AnglePix.size() && i < R1.AngleRobot.size(); ++i)
+		out << "angle_point=" << R1.AnglePix[i] << "," << R1.AngleRobot[i] << "\n";
+	out.flush();
+
+	std::cout << "±ê¶¨Êı¾İÒÑ±£´æ(" << stamp << "): Hori a=" << R1.Hori_a << " b=" << R1.Hori_b
+		<< " | Verti a=" << R1.Verti_a << " b=" << R1.Verti_b
+		<< " | Angle a=" << R1.Angle_a << " b=" << R1.Angle_b << std::endl;
+}
+
+// ÏÔÊ¾¸ÃÖá×îĞÂÄâºÏÍ¼£¨´Ó CaliData ¶Á»Ø£¬Ö§³ÖÖĞÎÄ°²×°Â·¾¶£©£»Ã»ÓĞÍ¼Ê±·µ»Ø false
+bool CPage1Dlg::ShowLatestFitImage(int axis)
+{
+	const wchar_t* file = L"fit_hori.png";
+	const char*    title = "Hori Fit";
+	if (axis == kCaliAxisVerti) { file = L"fit_vert.png";  title = "Verti Fit"; }
+	else if (axis == kCaliAxisAngle) { file = L"fit_angle.png"; title = "Angle Fit"; }
+
+	std::ifstream in(GetCaliImageW(file).c_str(), std::ios::binary);
+	if (!in.is_open()) return false;
+	in.seekg(0, std::ios::end);
+	const std::streamoff len = in.tellg();
+	if (len <= 0) { in.close(); return false; }
+	in.seekg(0, std::ios::beg);
+	std::vector<uchar> buf(static_cast<size_t>(len));
+	in.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(len));
+	const bool readOk = (in.gcount() == len);
+	in.close();
+	if (!readOk) return false;
+
+	cv::Mat img;
+	try
+	{
+		img = cv::imdecode(buf, cv::IMREAD_COLOR);
+		if (img.empty()) return false;
+
+		// ´°¿ÚÃûÓë±ê¶¨½áÊøÊ± plotLinearFit ÓÃµÄÒ»ÖÂ£ºÔÙ´Î²é¿´Ö»ÊÇÔÚÍ¬Ò»´°¿ÚË¢ĞÂ
+		cv::imshow(title, img);
+		cv::waitKey(1);
+	}
+	catch (const cv::Exception& e)
+	{
+		std::cout << "ÏÔÊ¾±ê¶¨Í¼Ê§°Ü: " << e.what() << std::endl;
+		return false;
+	}
+	std::cout << "ÒÑÏÔÊ¾×îĞÂ±ê¶¨Í¼: " << title << " (" << img.cols << "x" << img.rows << ")" << std::endl;
+	return true;
+}
+
+// ËùÓĞ±ê¶¨°´Å¥µÄÍ³Ò»Èë¿ÚÑ¯ÎÊ£º
+//   ÊÇ·ñ²é¿´±ê¶¨Í¼£¿ ÊÇ ¡ú ÏÔÊ¾¸ÃÖá×îĞÂÄâºÏÍ¼£¬±¾´Î²»±ê¶¨
+//                    ·ñ ¡ú ÊÇ·ñÖØĞÂ±ê¶¨£¿ ÊÇ ¡ú ·µ»Ø true ¼ÌĞøÔ­ÓĞ±ê¶¨Á÷³Ì£»·ñ ¡ú ·µ»Ø false Ö±½ÓÍË³ö
+// ¸ÃÖá»¹Ã»ÓĞÄâºÏÍ¼£¨Ê×´Î±ê¶¨£©Ê±ÏÈÌáÊ¾Ò»¾ä£¬ÔÙÕÕ³£ÎÊ¡°ÊÇ·ñÖØĞÂ±ê¶¨£¿¡±£¬±ÜÃâ°´Å¥±ä³ÉËÀÂ·¡£
+bool CPage1Dlg::AskCalibrationAction(int axis, LPCTSTR axisName)
+{
+	if (MessageBox(_T("ÊÇ·ñ²é¿´±ê¶¨Í¼£¿"), axisName, MB_YESNO | MB_ICONQUESTION) == IDYES)
+	{
+		if (ShowLatestFitImage(axis))
+			return false;
+		MessageBox(_T("ÉĞÎ´Éú³É¸ÃÖáµÄ±ê¶¨Í¼£¬ÇëÏÈÍê³ÉÒ»´Î±ê¶¨¡£"),
+			axisName, MB_OK | MB_ICONINFORMATION);
+	}
+	return MessageBox(_T("ÊÇ·ñÖØĞÂ±ê¶¨£¿"), axisName, MB_YESNO | MB_ICONQUESTION) == IDYES;
+}
+
 // CPage1Dlg ÏûÏ¢´¦Àí³ÌĞò
 void CPage1Dlg::OnBnClickedButton1(){
 	UpdateData(1);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İµ½±äÁ¿,¶ÁÈ¡¿Ø¼şÊı¾İ
@@ -1251,6 +1482,93 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 		}
 	}
 
+	// -------- Óë½»µãÏà¹ØµÄÁ½ÌõÖ±Ïß£ºÓÃ±¾Ö¡ Hough ¼ì²âµ½µÄÏß¶Î£¬½Ø 120 ÏñËØµş¼Óµ½Ô­Í¼ --------
+	// Êı¾İÀ´Ô´ÊÇ task.cpp Àï findHoughIntersections Ñ¡³öÀ´µÄ 4 ÌõÏß¶Î£¨HoughLinesP ¶ËµãĞÎÊ½
+	// (x1,y1,x2,y2)£©£ºP1 = vertical_line£¨½ü´¹Ö±Ïß£©+ inclined_line£¨75¡ã Ğ±Ïß£©£¬
+	// P2 = vertical_line2£¨½ü´¹Ö±Ïß£©+ inclined_line2£¨-75¡ã Ğ±Ïß£©¡£ËÄ¸ö·ÖÁ¿È« 0 ±íÊ¾¸ÃÏß±¾Ö¡Ã»¼ìµ½¡£
+	// ÎªÊ²Ã´Ö»»­ 120 ÏñËØ£ºHough Ïß¶ÎÍùÍù¼¸°ÙÏñËØ³¤£¬ÕûÌõ»­ÉÏÈ¥»á°Ñ»­ÃæºıÂú£»
+	// ½Ø³É½»µã¸½½üµÄ¶ÌÏß£¬¼ÈÄÜ¿´ÇåÁ½ÌõÏß¸÷×ÔµÄ·½Ïò£¬ÓÖÄÜ¿´³öËüÃÇÊÇ·ñÕæµÄ½»ÓÚÕâ¸öµã¡£
+	/*const cv::Vec4i* const houghSegs[2][2] = {
+		{ &data.vertical_line,  &data.inclined_line  },	// P1£º½ü´¹Ö±Ïß / Ğ±Ïß
+		{ &data.vertical_line2, &data.inclined_line2 }	// P2£º½ü´¹Ö±Ïß / Ğ±Ïß
+	};
+	const cv::Scalar houghColors[2][2] = {
+		{ cv::Scalar(0, 255, 0),   cv::Scalar(255, 0, 0)   },	// P1£ºÂÌ / À¶
+		{ cv::Scalar(255, 255, 0), cv::Scalar(0, 165, 255) }	// P2£ºÇà / ³È
+	};
+	const cv::Point2d houghPts[2] = { data.intersection, data.intersection2 };
+	const double kOverlayLen = 120.0;	// µş¼Ó¶ÌÏßµÄ×Ü³¤¶È£¨ÏñËØ£©£¬ÒÔ½»µãÎªÖĞĞÄ×óÓÒ¸÷ 60
+	for (int k = 0; k < 2; ++k) {
+		for (int i = 0; i < 2; ++i) {
+			const cv::Vec4i& seg = *houghSegs[k][i];
+			if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0)
+				continue;	// ÕâÌõÏß±¾Ö¡Ã»¼ì²âµ½£¬Ìø¹ı
+
+			// Ïß¶Î·½Ïò¹éÒ»»¯£¬ºóÃæÓÃËü°Ñ³¤¶È¹Ì¶¨³É 120 ÏñËØ
+			const double dx = seg[2] - seg[0];
+			const double dy = seg[3] - seg[1];
+			const double len = std::hypot(dx, dy);
+			if (len < 1e-6)
+				continue;	// ÍË»¯³ÉÒ»¸öµã£¬»­²»³öÀ´
+			const double ux = dx / len;
+			const double uy = dy / len;
+
+			// ¶ÌÏßÖĞĞÄ£ºÓÅÏÈÈ¡½»µãµ½¸ÃÖ±ÏßµÄ´¹×ã£¨Á½µã¾ÍÊÇÓÉÕâÁ½ÌõÏßËã³öÀ´µÄ£¬´¹×ã»ù±¾µÈÓÚ½»µã£©£¬
+			// ÕâÑù 120 ÏñËØÕıºÃºá¿ç½»µã£»½»µãÎŞĞ§Ê±ÍË»Ø Hough Ïß¶Î×ÔÉíµÄÖĞµã£¬ÏßÈÔÈ»»­µÃ³öÀ´
+			double cx = (seg[0] + seg[2]) * 0.5;
+			double cy = (seg[1] + seg[3]) * 0.5;
+			const cv::Point2d& ip = houghPts[k];
+			if (ip.x > 0 && ip.y > 0 && ip.x < img.cols && ip.y < img.rows) {
+				const double tt = (ip.x - seg[0]) * ux + (ip.y - seg[1]) * uy;	// Í¶Ó°²ÎÊı
+				cx = seg[0] + ux * tt;
+				cy = seg[1] + uy * tt;
+			}
+
+			// ÒÔÖĞĞÄÎªÖĞµã£¬ÑØ·½ÏòÏòÁ½¶Ë¸÷È¡Ò»°ë³¤¶È£¬µÃµ½×Ü³¤ 120 ÏñËØµÄ¶ÌÏß¶Î
+			const cv::Point hp1(cvRound(cx - ux * kOverlayLen * 0.5),
+				cvRound(cy - uy * kOverlayLen * 0.5));
+			const cv::Point hp2(cvRound(cx + ux * kOverlayLen * 0.5),
+				cvRound(cy + uy * kOverlayLen * 0.5));
+			cv::line(img, hp1, hp2, houghColors[k][i], 2, cv::LINE_AA);
+		}
+	}*/
+
+	// -------- ½»µã¾«ĞŞ¿ò£ºroiProcess ÀïÃ¿¸ö½»µãÓÃÀ´×ö RANSAC ÖØÄâºÏµÄÉÏ¡¢ÏÂÁ½¿éËÑË÷ÇøÓò --------
+	// Ã¿Ö¡ roiProcess ÓÃ lastIntersection / lastIntersection2 µ±ÖĞĞÄ£¬°´¹Ì¶¨Æ«ÒÆ±í£¨kRefineOffset£©
+	// »®³öÁ½¿é¾ØĞÎ£ºÉÏÇøÓòÌ×½»µãÉÏ·½ÄÇ¶Î½ü´¹Ö±Ïß£¬ÏÂÇøÓòÌ×½»µãÏÂ·½ÄÇ¶ÎĞ±Ïß£»
+	// Á½¿éÀïµÄ¹Ç¼Üµã¸÷×Ô RANSAC_fitLine£¬Á½ÌõÄâºÏÖ±ÏßÇó½»¾ÍÊÇ¾«ĞŞºóµÄ½»µã¡£
+	// °Ñ¿ò»­³öÀ´ÊÇÎªÁËÈâÑÛÈ·ÈÏ£º¿òÓĞÃ»ÓĞÕæµÄÌ××¡º¸·ì¡¢Æ«ÒÆÁ¿£¨cx¡À20 / cy¡À150 ÕâÀà£©µ÷µÃ¶Ô²»¶Ô¡£
+	// Êı¾İÀ´×Ô data.refine_box[2]£¬ÓÉ roiProcess Ìî£¬Óë´«½ø createRoiMasks µÄÊÇÍ¬Ò»×éÖµ£»
+	// valid == false ËµÃ÷¸Ãµã±¾Ö¡Ã»¾«ĞŞ£¨Ã»ÓĞ¾«ĞŞÖĞĞÄ£¬ÑØÓÃ Hough ½á¹û£©£¬´ËÊ±²»»­¡£
+	const cv::Scalar kRefineColor[2][2] = {
+		{ cv::Scalar(0, 255, 0),   cv::Scalar(255, 0, 0)   },	// P1£ºÉÏÇøÓòÂÌ / ÏÂÇøÓòÀ¶
+		{ cv::Scalar(255, 255, 0), cv::Scalar(0, 165, 255) }	// P2£ºÉÏÇøÓòÇà / ÏÂÇøÓò³È
+	};
+	for (int k = 0; k < 2; ++k) {
+		const ImgData::RefineBox& rb = data.refine_box[k];
+		if (!rb.valid)
+			continue;	// Õâ¸öµã±¾Ö¡Ã»½¨¾«ĞŞ¿ò
+
+		// ÉÏ¡¢ÏÂ¸÷Ò»¸ö¾ØĞÎ¡£Rect(x, y, w, h) ÒªÇó¿í¸ßÎªÕı£¬
+		// Æ«ÒÆÁ¿Ğ´·´£¨ÆğÊ¼ > ½áÊø£©Ê±¿í¸ß»á <= 0£¬ÕâÖÖ¿òÖ±½ÓÌø¹ı²»»­£»
+		// ¿ò³¬³öÍ¼Ïñ±ß½çµÄ²¿·Ö²»ÓÃ×Ô¼º²Ã£ºcv::rectangle »á×Ô¶¯²Ãµ½Í¼ÄÚ£¬
+		// Ğ§¹ûÓë createRoiMasks Àï°Ñ±ß½çÇ¯µ½Í¼Ïñ·¶Î§ÄÚÒ»ÖÂ
+		const cv::Rect upBox(rb.up_x0, rb.up_y0, rb.up_x1 - rb.up_x0, rb.up_y1 - rb.up_y0);
+		const cv::Rect loBox(rb.lo_x0, rb.lo_y0, rb.lo_x1 - rb.lo_x0, rb.lo_y1 - rb.lo_y0);
+		if (upBox.width > 0 && upBox.height > 0)
+			cv::rectangle(img, upBox, kRefineColor[k][0], 1, cv::LINE_AA);
+		if (loBox.width > 0 && loBox.height > 0)
+			cv::rectangle(img, loBox, kRefineColor[k][1], 1, cv::LINE_AA);
+
+		// ÉÏ¿ò×óÉÏ½Ç±ê P1 / P2£ºÁ½¸öµãµÄ¿ò³£³£°¤ÔÚÒ»Æğ£¬±êÒ»ÏÂ²Å·ÖµÃÇåË­ÊÇË­
+		if (upBox.width > 0 && upBox.height > 0) {
+			char tag[8];
+			std::snprintf(tag, sizeof(tag), "P%d", k + 1);
+			cv::putText(img, tag, cv::Point(upBox.x + 2, upBox.y + 12),
+				cv::FONT_HERSHEY_SIMPLEX, 0.4, kRefineColor[k][0], 1, cv::LINE_AA);
+		}
+	}
+
 	// µÚÒ»½»µã£ºInterPointUpdate ÒÑ°ÑËü¸üĞÂÎª×îÖÕÖµ£¨º¬¾«ĞŞºÍµ¥µã»ØÍË£©
 	cv::Point2d point = data.intersection;
 	bool hasPoint = point.x > 0 && point.y > 0 &&
@@ -1608,6 +1926,9 @@ vector<double> sumx, sumx_rmv, pointx, horidis;
 vector<double> sumy, sumy_rmv, pointy, vertidis, a, b;	// sumy: ÊúÖ±±ê¶¨²ÉÑù£¨75¡ãÏßÔÚ y=480 µÄ x£©
 void CPage1Dlg::OnBnClickedButton9()	// Ë®Æ½±ê¶¨
 {
+	// Í³Ò»Á÷³Ì£ºÏÈÎÊÊÇ·ñ²é¿´×îĞÂ±ê¶¨Í¼£¬²»¿´Í¼ÔÙÎÊÊÇ·ñÖØĞÂ±ê¶¨
+	if (!AskCalibrationAction(kCaliAxisHori, _T("Ë®Æ½±ê¶¨"))) return;
+
 	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	R1.califlag = 1;	//	Ë®Æ½±ê¶¨±êÖ¾£¬¶¨Ê±Æ÷5ÀïÓÃÓÚÅĞ¶¨Ö´ĞĞË®Æ½»¹ÊÇÊúÖ±±ê¶¨
 	g_caliVertHoughOverlay.store(false);
@@ -1724,6 +2045,10 @@ void CPage1Dlg::CalibrateHori()
 		R1.Hori_a = coefficients.first;
 		R1.Hori_b = coefficients.second;
 		std::cout << "CalibrateHori ÄâºÏÍê³É: a=" << R1.Hori_a << ", b=" << R1.Hori_b << std::endl;
+		// ±¾´ÎÄâºÏ½á¹ûÂäÅÌ£¨ÄâºÏÍ¼ + ÏµÊı£©£º¹Øµô³ÌĞòÔÙÆô¶¯£¬Ë®Æ½³õÊ¼/³õÊ¼¸´Î»Ö±½ÓÓÃÕâ´ÎµÄ½á¹û
+		g_horiCaliValid = true;
+		PersistFitImage(L"fit_hori.png");
+		SaveCalibrationData();
 		KillTimer(5);
 		R1.califlag = 0;
 		break;
@@ -1735,6 +2060,9 @@ void CPage1Dlg::CalibrateHori()
 
 void CPage1Dlg::OnBnClickedButton18()	//	ÊúÖ±±ê¶¨
 {
+	// Í³Ò»Á÷³Ì£ºÏÈÎÊÊÇ·ñ²é¿´×îĞÂ±ê¶¨Í¼£¬²»¿´Í¼ÔÙÎÊÊÇ·ñÖØĞÂ±ê¶¨
+	if (!AskCalibrationAction(kCaliAxisVerti, _T("ÊúÖ±±ê¶¨"))) return;
+
 	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	R1.califlag = 2;
 	R1.Vcaliflag = 0;
@@ -1776,6 +2104,9 @@ static bool IntersectionPairAngle(const cv::Point2d& p1, const cv::Point2d& p2,
 // ½Ç¶È±ê¶¨°´Å¥£º×ª 2¡ã Í£Ò»´Î£¬Ã¿¶Î²É¼¯ 10 Ö¡£¬¹² 10 ¶Î£»Ã¿¶ÎÈ¡ÖĞ¼äÁ½Ö¡²ÎÓëÄâºÏ¡£
 void CPage1Dlg::OnBnClickedButtonAngleCali()
 {
+	// Í³Ò»Á÷³Ì£ºÏÈÎÊÊÇ·ñ²é¿´×îĞÂ±ê¶¨Í¼£¬²»¿´Í¼ÔÙÎÊÊÇ·ñÖØĞÂ±ê¶¨
+	if (!AskCalibrationAction(kCaliAxisAngle, _T("½Ç¶È±ê¶¨"))) return;
+
 	UpdateData(TRUE);
 
 	// ÏÈÈ·ÈÏÏà»ú¿ÉÓÃ£¬±ÜÃâ²É¼¯Ê§°ÜÊ±»úÆ÷ÈËÒÑ¾­°××ª 2¡ã
@@ -1806,6 +2137,8 @@ void CPage1Dlg::OnBnClickedButtonAngleCali()
 	g_caliWaitRetry = 0;
 	g_anglePix.clear();
 	g_angleRobot.clear();
+	g_anglePixAll.clear();
+	g_angleRobotAll.clear();
 	g_angleRotateDone = false;
 	R1.AnglePix.clear();
 	R1.AngleRobot.clear();
@@ -1886,6 +2219,8 @@ void CPage1Dlg::CalibrateAngle()
 			}
 			g_anglePix.push_back(pixDeg);	// Á½½»µãÁ¬ÏßÇã½Ç
 			g_angleRobot.push_back(R1.AngleOut);	// µ±Ç°Ö¡»úÆ÷ÈË½Ç¶È
+			g_anglePixAll.push_back(pixDeg);	// È«²¿Ö¡Ò²ÁôÒ»·İ£¬¹©¸½¼ÓÄâºÏ
+			g_angleRobotAll.push_back(R1.AngleOut);
 		}
 
 		if (g_anglePix.size() < 2)
@@ -1980,6 +2315,28 @@ void CPage1Dlg::CalibrateAngle()
 			std::cout << "CalibrateAngle ÄâºÏÍê³É: a=" << R1.Angle_a
 				<< ", b=" << R1.Angle_b << "£¨Ñù±¾ " << R1.AnglePix.size() << " ¸ö£©" << std::endl;
 		}
+		// ¸½¼Ó£ºÓÃÃ¿×éÈ«²¿ÓĞĞ§Ö¡£¨×î¶à 10 µã/×é£©ÔÙÄâºÏÒ»´Î£¬
+		// Ö»±£´æÍ¼Æ¬¡¢²»µ¯´°£¬·½±ãºÍ¡°ÖĞ¼äÁ½Ö¡¡±µÄ½á¹û¶Ô±È¡£
+		if (g_anglePixAll.size() >= 2 && g_anglePixAll.size() == g_angleRobotAll.size())
+		{
+			auto coefAll = LinearFit(g_anglePixAll, g_angleRobotAll, 'n');	// 'n'£ºÖ»ËãÏµÊı²»»æÍ¼
+			plotLinearFit(g_anglePixAll, g_angleRobotAll, coefAll,
+				"Angle Fit 10", 800, 600, false, "fit_angle_10.png");
+			std::cout << "CalibrateAngle È«²¿Ö¡ÄâºÏ: a=" << coefAll.first
+				<< ", b=" << coefAll.second << "£¨Ñù±¾ " << g_anglePixAll.size()
+				<< " ¸ö£¬ÒÑ±£´æ fit_hori_10.png£©" << std::endl;
+			PersistFitImage(L"fit_angle_10.png");	// ²Î¿¼Í¼Ò»²¢Áôµµ£¬·½±ãÏÂ´Î¶Ô±È
+		}
+
+		// ±¾´ÎÄâºÏ½á¹ûÂäÅÌ£¨ÄâºÏÍ¼ + ÏµÊı£©£º¹Øµô³ÌĞòÔÙÆô¶¯£¬³õÊ¼½Ç¶È/³õÊ¼º¸µãÖ±½ÓÓÃÕâ´ÎµÄ½á¹û
+		// ÄâºÏÊ§°ÜÊ±²»¶¯´ÅÅÌÉÏµÄ¾ÉÊı¾İ£¬±ÜÃâ°ÑÉÏÒ»Ì×¿ÉÓÃÏµÊı×÷·Ï
+		if (g_angleCaliValid)
+		{
+			g_angleCaliStored = true;
+			PersistFitImage(L"fit_angle.png");
+			SaveCalibrationData();
+		}
+
 		ResumePreviewTimer(this);
 		KillTimer(16);
 		KillTimer(5);
@@ -2161,6 +2518,10 @@ void CPage1Dlg::CalibrateVerti()
 		R1.Verti_a = coefficients.first;
 		R1.Verti_b = coefficients.second;
 		std::cout << "CalibrateVerti ÄâºÏÍê³É: a=" << R1.Verti_a << ", b=" << R1.Verti_b << std::endl;
+		// ±¾´ÎÄâºÏ½á¹ûÂäÅÌ£¨ÄâºÏÍ¼ + ÏµÊı£©£º¹Øµô³ÌĞòÔÙÆô¶¯£¬ÊúÖ±³õÊ¼/³õÊ¼¸´Î»Ö±½ÓÓÃÕâ´ÎµÄ½á¹û
+		g_vertiCaliValid = true;
+		PersistFitImage(L"fit_vert.png");
+		SaveCalibrationData();
 		ResumePreviewTimer(this);	// ±ê¶¨½áÊø£¬°´Ô­ÖÜÆÚ»Ö¸´Ô¤ÀÀ
 		g_caliVertHoughOverlay.store(false);
 		KillTimer(5);
@@ -2498,6 +2859,53 @@ void CPage1Dlg::OnBnClickedButton6()
 	cv::waitKey(30);
 }
 
+// µ÷ÊÔ£ºÖ»×ß ROI Ô¤´¦ÀíÄÇÒ»Ìõ·ÖÖ§£¨roipreprocessImage£©£¬°ÑËüµÄÖĞ¼ä½á¹ûÈ«µ¯³öÀ´¡£
+// ¹Ø¼üµã£ºg_showImageDebug ÊÇ thread_local£¬¡¸Í¼Ïñ´¦Àí¡¹¹¤×÷Ïß³ÌÀïºãÎª false£¬
+// ËùÒÔÕı³£Ô¤ÀÀÊ±²»»áµ¯´°£»±¾º¯ÊıÔÚ UI Ïß³ÌÖ´ĞĞ£¬ÕâÀïÖÃ true Ö»Ó°Ïì±¾´Îµ÷ÓÃ¡£
+// HighGUI µÄ´°¿Ú¿¿ waitKey ±ÃÏûÏ¢²Å»áÕæÕı»æÖÆ£¬Ä©Î²±ØĞë±ÃÒ»Ğ¡»á¶ù£¬·ñÔò´°¿ÚÊÇ°×¿é¡£
+void CPage1Dlg::OnBnClickedButtonRoiDebug()
+{
+	cv::Mat frame;
+	if (g_useFrozenFrame && !g_lastVideoFrame.empty())
+		frame = g_lastVideoFrame;
+	else if (!GetProcessFrame(frame))
+		return;
+
+	ImgData data;
+	data.inputcolor = frame;
+
+	// ÓÅÏÈÑØÓÃÖ÷Á÷³ÌÒÑËø¶¨µÄ ROI Ìõ´ø£¨Ëø¶¨ºó ROI ²»ÔÙ±ä»¯£©£»È¡²»µ½¾ÍÓÃÕûÍ¼£¬
+	// ±£Ö¤Õâ¶ÎÁ´Â·Ò»¶¨ÄÜÅÜÍ¨£¬²»ÒÀÀµµ±Ç°ÊÇ·ñÒÑ¾­¼ì³öÁ½¸ö½»µã¡£
+	cv::Rect roi(0, 0, frame.cols, frame.rows);
+	bool has_roi = false;
+	{
+		std::lock_guard<std::mutex> rk(g_procResultLock);
+		if (!g_videoData.roi_region.empty())
+		{
+			const cv::Rect r = g_videoData.roi_region.back();
+			if (r.x >= 0 && r.y >= 0 && r.width > 0 && r.height > 0 &&
+				r.x + r.width <= frame.cols && r.y + r.height <= frame.rows)
+			{
+				roi = r;
+				has_roi = true;
+			}
+		}
+	}
+
+	data.roi_region.push_back(roi);
+	data.input_roicolor = data.inputcolor(roi);
+	std::cout << "ROI µ÷ÊÔ: " << (has_roi ? "Ê¹ÓÃÒÑËø¶¨Ìõ´ø" : "ROI Î´Ëø¶¨, ¸ÄÓÃÕûÍ¼")
+		<< " x=" << roi.x << " w=" << roi.width << " h=" << roi.height << std::endl;
+
+	g_showImageDebug = true;
+	ImgProcess process;
+	process.roipreprocessImage(data);
+	g_showImageDebug = false;
+
+	// ×î¶à±Ã 300ms£¬ÓÃ»§°´¼ü¿ÉÌáÇ°½áÊø
+	for (int i = 0; i < 20 && cv::waitKey(10) < 0; ++i) {}
+}
+
 // Ö±Ïß·½³ÌÏÔÊ¾£º°´ÊÓÆµ±êÖ¾Î»¶ÁÈ¡ÊÓÆµÖ¡»òÉãÏñÍ·Ö¡£¬Ö´ĞĞ Hough ¼ì²â²¢ÏÔÊ¾È«²¿Ö±Ïß·½³ÌºÍÇã½Ç
 void CPage1Dlg::OnBnClickedButton7()
 {
@@ -2751,82 +3159,97 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 	return false;
 }
 
-// Ñ°ÕÒ³õÊ¼º¸½ÓÎ»ÖÃ£ºÇå¿Õ²ÉÑù¡¢¸´Î»É¨Ãè×´Ì¬£¬Æô¶¯¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©
+// Ñ°ÕÒ³õÊ¼º¸½ÓÎ»ÖÃ£º½Ç¶È»ØÁã ¡ú ÊúÖ±»Ø³õÊ¼Î» ¡ú Ë®Æ½»Ø³õÊ¼Î»£¨¶¨Ê±Æ÷ 9 ×´Ì¬»ú£©
 void CPage1Dlg::OnBnClickedButton15()
 {
-	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
 	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
 
-	R1.PosTemp.clear();
-	R1.angles.clear();
-	R1.scanflag = 0;
-	R1.FindInitialState = Robot::State::ScanTurnFlag;
+	if (!g_angleCaliValid)
+	{
+		AfxMessageBox(_T("ÉĞÎ´Íê³É½Ç¶È±ê¶¨£¬ÎŞ·¨Ñ°ÕÒ³õÊ¼º¸µã"));
+		return;
+	}
+
+	R1.isSelfRotate = false;
+	R1.isVertiMove = false;
+	R1.isHoriMove = false;
+	R1.FindInitialState = Robot::State::AngleInitPrev;
 	SetTimer(9, 200, nullptr);
-	//UpdateData(FALSE);
 }
 
-//// ¶¨ÒåÈ«¾Ö±äÁ¿ÈİÆ÷´æ´¢¼ì²âµ½µÄ½»µã
-//vector<Point2d> PosTemp;
-//vector<double> angles;
-//double Angle1 = 0.0;
-//double Angle1Target = -20.0;
-void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º×ÔÊÊÓ¦É¨Ãè ¡ú ÄâºÏËã½Ç ¡ú ×ª½Ç¶Ô×¼
+void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º½Ç¶È»ØÁã ¡ú ÊúÖ±»Ø³õÊ¼Î» ¡ú Ë®Æ½»Ø³õÊ¼Î»
 {
 	UpdateData(TRUE);
 	switch (R1.FindInitialState)
 	{
-	case Robot::State::ScanTurnFlag: 
-		R1.isSelfRotate = false;	//	ÖØÖÃĞı×ª×´Ì¬
-		R1.AngleOut = 0.0;
-		R1.FindInitialState = Robot::State::Scan;
-		break;
-	case Robot::State::Scan: 
-		RobotScanAdaptive();	// É¨Ãè½áÊøÇĞ»»×´Ì¬
-		if (R1.scanbool)	// É¨Ãè½áÊøÇĞ»»×´Ì¬
-		{
-			R1.FindInitialState = Robot::State::Min;
-			AfxMessageBox(_T("ÕıÔÚ¼ÆËã"));
-		}
-		break;
-	case Robot::State::Min:
-		//CalculateAngle(R1.PosTempKF, R1.anglesKF);
-		CalculateAngle(R1.PosTemp, R1.angles);
-		R1.isSelfRotate = false;
-		R1.FindInitialState = Robot::State::TurnNormal;
-		break;
-	case Robot::State::TurnNormal:
-		if (SelfRotate(R1.SetAngle))
-		{
-			KillTimer(9);
-			R1.FindInitialState = Robot::State::HoriMovePrevFlag;
-		}
-		break;
-	case Robot::State::HoriMovePrevFlag:
+	case Robot::State::AngleInitPrev:
 	{
-		R1.SetHoriDis = CalculateHori();
-		CString mm_text;	//	¸üĞÂ¿Ø¼şÖµ
-		mm_text.Format(_T("%f"), R1.SetHoriDis);
-		GetDlgItem(IDC_EDIT9)->SetWindowText(mm_text);
-		R1.isHoriMove = false;// ÖØÖÃË®Æ½ÒÆ¶¯×´Ì¬
-		R1.FindInitialState = Robot::State::HoriMoveFlag;
+		// °´½Ç¶È±ê¶¨µÄÄâºÏÖ±Ïß¼ÆËãµ±Ç°Æ«Àë½Ç¶È£¨Óë¡°³õÊ¼½Ç¶È¡±°´Å¥Í¬Ò»·½·¨£©
+		const double devDeg = CalculateAngleOffset();
+		selfrotateangle = -devDeg;
+		R1.SetAngle = selfrotateangle;
+		R1.isSelfRotate = false;
+		CString deg_text;	// ¸üĞÂ¡°ÈÆÖĞĞÄĞı×ª¡±ÊäÈë¿ò
+		deg_text.Format(_T("%f"), selfrotateangle);
+		GetDlgItem(IDC_EDIT8)->SetWindowText(deg_text);
+		if (std::fabs(selfrotateangle) < 0.05)
+		{
+			std::cout << "FindInitial: ½Ç¶ÈÆ«ÀëºÜĞ¡£¬Ìø¹ı½Ç¶È»ØÁã" << std::endl;
+			R1.FindInitialState = Robot::State::VertiInitPrev;
+		}
+		else
+		{
+			R1.FindInitialState = Robot::State::AngleInitMove;
+		}
 		break;
 	}
-	case Robot::State::HoriMoveFlag:
-		if (Hori_Move(R1.SetHoriDis))
-			R1.FindInitialState = Robot::State::VertiMovePrevFlag;
+	case Robot::State::AngleInitMove:
+		if (SelfRotate(R1.SetAngle))
+			R1.FindInitialState = Robot::State::VertiInitPrev;
 		break;
-	case Robot::State::VertiMovePrevFlag:
+	case Robot::State::VertiInitPrev:
 	{
-		R1.SetVertiDis = CalculateVerti();
-		CString mm_text;	//	¸üĞÂ¿Ø¼şÖµ
+		// Óë¡°ÊúÖ±³õÊ¼¡±°´Å¥Ò»ÖÂ£ºCalculateVerti ·µ»ØÖµµÄ·ûºÅÔÚ°´Å¥ÀïÈ¡·´
+		R1.SetVertiDis = -CalculateVerti();
+		CString mm_text;	// ¸üĞÂ¿Ø¼şÖµ
 		mm_text.Format(_T("%f"), R1.SetVertiDis);
 		GetDlgItem(IDC_EDIT10)->SetWindowText(mm_text);
 		R1.isVertiMove = false;
-		R1.FindInitialState = Robot::State::VertiMoveFlag;
+		if (std::fabs(R1.SetVertiDis) < 0.05)
+		{
+			std::cout << "FindInitial: ÊúÖ±Æ«²îºÜĞ¡£¬Ìø¹ıÊúÖ±»ØÎ»" << std::endl;
+			R1.FindInitialState = Robot::State::HoriInitPrev;
+		}
+		else
+		{
+			R1.FindInitialState = Robot::State::VertiInitMove;
+		}
 		break;
 	}
-	case Robot::State::VertiMoveFlag:
-		if(Verti_Move(R1.SetVertiDis))
+	case Robot::State::VertiInitMove:
+		if (Verti_Move(R1.SetVertiDis))
+			R1.FindInitialState = Robot::State::HoriInitPrev;
+		break;
+	case Robot::State::HoriInitPrev:
+	{
+		R1.SetHoriDis = CalculateHori();
+		CString mm_text;	// ¸üĞÂ¿Ø¼şÖµ
+		mm_text.Format(_T("%f"), R1.SetHoriDis);
+		GetDlgItem(IDC_EDIT9)->SetWindowText(mm_text);
+		R1.isHoriMove = false;
+		if (std::fabs(R1.SetHoriDis) < 0.05)
+		{
+			std::cout << "FindInitial: Ë®Æ½Æ«²îºÜĞ¡£¬Ìø¹ıË®Æ½»ØÎ»" << std::endl;
+			R1.FindInitialState = Robot::State::End;
+		}
+		else
+		{
+			R1.FindInitialState = Robot::State::HoriInitMove;
+		}
+		break;
+	}
+	case Robot::State::HoriInitMove:
+		if (Hori_Move(R1.SetHoriDis))
 			R1.FindInitialState = Robot::State::End;
 		break;
 	default:
@@ -2835,457 +3258,9 @@ void CPage1Dlg::FindInitial()	// ¡¸³õÊ¼º¸µã¡¹×´Ì¬»ú£¨¶¨Ê±Æ÷ 9£©£º×ÔÊÊÓ¦É¨Ãè ¡ú Ä
 	}
 }
 
-vector<double> x_values, x_values1, x_values2, x_values3;
-int c = 0;
-//dirÎªtrue±íÊ¾Ë³Ê±Õë×ª
-int CPage1Dlg::Scan(bool dir)
-{
-		if (!R1.isSelfRotate)
-		{
-			R1.isSelfRotate = true;
-	
-			R1.LinearV[Left] = m_speed; // ×óÂÖËÙ¶È
-			R1.LinearV[Right] = m_speed; // ÓÒÂÖËÙ¶È
-			R1.V2PSC();	// Ó¦ÓÃËÙ¶È¿ØÖÆ										 // ÏßËÙ¶È¾ù×ª»»ÎªPSCÊı¾İ
-			if (!dir)
-			{
-				Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], R1.PSC[2], -R1.PSC[3]);
-			}
-			else
-			{
-				Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], -R1.PSC[2], R1.PSC[3]);
-			}
-			QueryPerformanceCounter(&m_lastTime7);  // ¼ÇÂ¼Æô¶¯Ê±¿Ì
-		}
-	
-		//	É¨Ãè»·½ÚÓÃÓÚ¼ÆËãµã×ø±ê
-		cv::Mat frame;
-		if (!WaitFreshFrame(frame, 1, 500))	// È¡×îĞÂÒ»Ö¡£¬µÈ¼ÛÓÚÔ­À´µÄ cap >> frame
-			return 0;
-	
-		LARGE_INTEGER currentTime;
-		QueryPerformanceCounter(&currentTime);
-		// ¼ÆËã¾«È·Ê±¼ä¼ä¸ô£¨Ãë£©
-		double elapsed = static_cast<double>(currentTime.QuadPart - m_lastTime7.QuadPart) / static_cast<double>(m_frequency.QuadPart);
-		m_lastTime7 = currentTime;  // ¸üĞÂÉÏ´Î´¥·¢Ê±¼ä
-		if (dir) {
-			R1.AngleOut = R1.AngleOut + ((2.0 * m_speed) / Tread)*elapsed / M_PI*180.0;
-		}
-		else
-		{
-			R1.AngleOut = R1.AngleOut - ((2.0 * m_speed) / Tread)*elapsed / M_PI*180.0;
-		}
-	
-		//¸üĞÂÍê»úÆ÷ÈË½Ç¶ÈÁ¢¿Ì°Ñ¼ì²âµ½µÄ×ø±êÖµÌí¼Óµ½PosTemp¡£²ÎÊıPoint2d(0, 0)ÓÃÓÚÉè¶¨Ä¬ÈÏÖµ£¬Ô¤Áô¡£
-		//´øKFÊ¹ÓÃÁË¿¨¶ûÂüÂË²¨
-		R1.PosTempKF.push_back(task.getIntersectionKF(framedata1, frame, Point2d(0, 0))[0]);
-		x_values.push_back(R1.PosTempKF.back().x);	//	Ê¹ÓÃxÖµ
-		R1.anglesKF.push_back(R1.AngleOut);
 
-		R1.PosTemp.push_back(task.getIntersection(framedata, frame, Point2d(0, 0))[0]);
-		x_values2.push_back(R1.PosTemp.back().x);
-		R1.angles.push_back(R1.AngleOut);
 
-		char dat[100];
-		std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%d\ttrend:%d", R1.AngleOut, R1.VertOut, R1.HoriOut, R1.PosTemp.size(), R1.trend);
-		m_static1 = dat;
-		GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
-		//UpdateData(FALSE);
 
-		if (x_values.size() > 50)
-		{
-			//x_values.erase(x_values.begin(), x_values.end() - 15);
-			int n = x_values.size();
-			x_values1.assign(x_values.end() - 20, x_values.end());
-			x_values3.assign(x_values2.end() - 20, x_values2.end());
-			//c = analyzeTrend(x_values);
-			//c = simpleTrendDetection1(x_values1);
-			c = simpleTrendDetection(x_values1, x_values2);
-			R1.trend = c;
-			return c;
-		}
-		return 0;	//	Ä¬ÈÏ·µ»Ø0
-}
-
-int possize = 0;
-int flag = 0;
-void CPage1Dlg::RobotScanAdaptive()
-{
-	switch (R1.scanflag)
-	{
-	case 0:
-		// ¹²ÏíÖ¡Ä£Ê½ÏÂ²»ÔÙÓĞ¶ÓÁĞ»ıÑ¹£¬ÎŞĞèÔÙ¶ªÆú 10*8 Ö¡Çå¿Õ»º³å
-		R1.PosTemp.clear();
-		R1.angles.clear();
-		R1.PosTempKF.clear();
-		R1.anglesKF.clear();
-		x_values.clear();
-		R1.isSelfRotate = false;
-		R1.AngleOut = 0.0;
-		possize = 0;
-		R1.trend = 0;
-		flag = 0;
-		R1.scanflag = 1;
-		R1.scanbool = false;
-		break;
-	case 1:
-	{
-		//³õ´ÎÉ¨Ãè£¬ÅĞ¶ÏËù´¦Î»ÖÃ£¬·µ»Ø1£¬2£¬3£¬4
-		//1ÊÇµ¥Ôö£¬2ÊÇµ¥¼õ£¬3ÊÇÏÈÔöºó¼õ£¬4ÊÇÏÈ¼õºóÔö
-		//º¯ÊıÖ»Ê¶±ğµÃµ½º¸·ì½»µã£¬²¢·µ»ØËù´¦Î»ÖÃ±êÖ¾
-		//R1.trend = Scan(false);	//	ScanÖ»¸ºÔğĞı×ª½Ç¶ÈºÍ·µ»ØÇ÷ÊÆÅĞ¶Ï
-		Scan(false);	//	ScanÖ»¸ºÔğĞı×ª½Ç¶ÈºÍ·µ»ØÇ÷ÊÆÅĞ¶Ï
-		if (R1.trend != 0 && R1.trend != 5)
-		{
-			//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-			R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-			R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-			Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-			R1.isSelfRotate = false;
-		}
-		if (R1.trend == 2)
-		{
-			cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-			cv::putText(img, "down", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-			//cv::imshow("2_1", img);
-			possize = R1.PosTemp.size();	//	ÏÈ¼ÇÂ¼Ò»´ÎµãÊı¾İÁ¿
-			R1.scanflag = 2;//	µ¥¼õ
-		}
-		if (R1.trend == 1)
-		{
-			cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-			cv::putText(img, "up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-			//cv::imshow("1_1", img);
-			R1.scanflag = 3;//	µ¥Ôö
-		}
-		if (R1.trend == 3)
-		{
-			R1.scanflag = 4;//	ÏÈÔöºó¼õ
-		}
-		if (R1.trend == 4)
-		{
-			cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-			cv::putText(img, "down 2 up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-			//cv::imshow("3_1", img);
-			R1.scanflag = 5;//	ÏÈ¼õºóÔö
-			possize = R1.PosTemp.size();
-		}
-		break;
-	}
-	case 2:
-		if (R1.scanflag == 2 && Scan(false) == 4)//µÚ2ÖÖÇé¿ö¡£ÏÈ¼õĞ¡->ÓÉĞ¡±ä´ó
-		{
-			if (R1.PosTemp.size() - possize > 30)
-			{
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "down->down 2 up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("2_2", img);
-				//AfxMessageBox(_T("ÏÈ¼õĞ¡->ÓÉĞ¡±ä´ó£¨min£©"));
-				possize = R1.PosTemp.size();
-				R1.scanflag = 6;
-			}
-			else
-			{
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "down->down 2 up\nneed more points", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("2_2", img);
-				possize = R1.PosTemp.size();
-				R1.scanflag = 9;
-			}
-		}
-		break;
-	case 6:
-		if (R1.scanflag == 6 && Scan(false) == 1)//µÚ2ÖÖÇé¿ö¡£ÏÈ¼õĞ¡->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó
-		{
-			if ((R1.PosTemp.size() - possize) > 50)
-			{
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "down->down 2 up->up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("2_3", img);
-				//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-				Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-				R1.isSelfRotate = false;
-				//AfxMessageBox(_T("ÏÈ¼õĞ¡->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó"));
-				R1.scanbool = true;
-				R1.scanflag = 20;
-			}
-		}
-		break;
-	case 3:	//	ÔÚ×îµÍµã×ó²à
-		R1.PosTemp.clear();
-		R1.angles.clear();
-		R1.PosTempKF.clear();
-		R1.anglesKF.clear();
-		x_values.clear();
-		R1.isSelfRotate = false;	//Ö´ĞĞÏÂÒ»´ÎScan()Ê±¿ÉÒÔµ÷Õû·½Ïò
-		R1.AngleOut = 0.0;
-		R1.scanflag = 7;
-		break;
-	case 7:
-		if (R1.scanflag == 7 && Scan(true) == 4)	// µÚ1ÖÖÇé¿ö¡£ÏÈÔö´ó->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó
-		{
-			cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-			cv::putText(img, "up->down 2 up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-			//cv::imshow("1_2",img);
-			//AfxMessageBox(_T("ÏÈÔö´ó->ÓÉĞ¡±ä´ó£¨min£©"));
-			possize = R1.PosTemp.size();
-			R1.scanflag = 8;
-		}
-		break;
-	case 8:
-		if (R1.scanflag == 8 && Scan(true) == 1)
-		{
-			if ((R1.PosTemp.size() - possize) > 50)
-			{
-				//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-				Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-				R1.isSelfRotate = false;
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "up->down 2 up->up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("1_3", img);
-				//AfxMessageBox(_T("ÏÈÔö´ó->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó"));
-				R1.scanbool = true;
-				R1.scanflag = 20;
-			}
-		}
-		break;
-	case 5:
-		if (R1.scanflag == 5 && Scan(false) == 1)	//	µÚ3ÖÖÇé¿ö£¬ÏÈ¼õºóÔö->µ¥Ôö
-		{
-			if ((R1.PosTemp.size() - possize) > 70)
-			{
-				//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-				Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-				R1.PosTemp.clear();
-				R1.angles.clear();
-				R1.PosTempKF.clear();
-				R1.anglesKF.clear();
-				x_values.clear();
-				R1.AngleOut = 0.0;
-				R1.isSelfRotate = false;	//Ö´ĞĞÏÂÒ»´ÎScan()Ê±¿ÉÒÔµ÷Õû·½Ïò
-				//AfxMessageBox(_T("ÏÈ¼õĞ¡->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó"));
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "down 2 up->up", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("3_2", img);
-				R1.scanflag = 7;
-			}
-		}
-		break;
-	case 9:
-		if (R1.scanflag == 9 && Scan(false) == 1)	// µÚ1ÖÖÇé¿ö¡£ÏÈÔö´ó->ÓÉĞ¡±ä´ó£¨min£©->Ôö´ó
-		{
-			if (R1.PosTemp.size() - possize > 100)
-			{
-				R1.PosTemp.clear();
-				R1.angles.clear();
-				R1.PosTempKF.clear();
-				R1.anglesKF.clear();
-				x_values.clear();
-				R1.isSelfRotate = false;	//Ö´ĞĞÏÂÒ»´ÎScan()Ê±¿ÉÒÔµ÷Õû·½Ïò
-				R1.AngleOut = 0.0;
-				cv::Mat img(300, 300, CV_8UC3, cv::Scalar(255, 255, 255));
-				cv::putText(img, "down->down 2 up\nneed more points\nup", cv::Point(10, 20), cv::FONT_HERSHEY_SIMPLEX, 0.5, cv::Scalar(0, 0, 0), 1);
-				//cv::imshow("2_3", img);
-				//AfxMessageBox(_T("ÏÈÔö´ó->ÓÉĞ¡±ä´ó£¨min£©"));
-				R1.scanflag = 7;
-			}
-		}
-		break;
-	case 20:
-		double dd = 0;
-		break;
-
-	}
-
-	char dat[100];
-	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%d\ttrend:%d", R1.AngleOut, R1.VertOut, R1.HoriOut, R1.PosTemp.size(), R1.trend);
-	m_static1 = dat;
-	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
-}
-
-//int possize = 0;
-//int trend = 0;
-//int flag = 0;
-//bool CPage1Dlg::RobotScanAdaptive()
-//{
-//	switch (R1.scanflag)
-//	{
-//	case 0:
-//		R1.PosTemp.clear();
-//		R1.angles.clear();
-//		R1.PosTempKF.clear();
-//		R1.anglesKF.clear();
-//		R1.isSelfRotate = false;
-//		R1.AngleOut = 0.0;
-//		possize = 0;
-//		trend = 0;
-//		R1.scanflag = 1;
-//		flag = 0;
-//		break;
-//	case 1:
-//	{
-//		//³õ´ÎÉ¨Ãè£¬ÅĞ¶ÏËù´¦Î»ÖÃ£¬·µ»Ø1£¬2£¬3£¬4
-//		//1ÊÇµ¥Ôö£¬2ÊÇµ¥¼õ£¬3ÊÇÏÈÔöºó¼õ£¬4ÊÇÏÈ¼õºóÔö
-//		//º¯ÊıÖ»Ê¶±ğµÃµ½º¸·ì½»µã£¬²¢·µ»ØËù´¦Î»ÖÃ±êÖ¾
-//		trend = Scan(false);	//	ScanÖ»¸ºÔğĞı×ª½Ç¶ÈºÍ·µ»ØÇ÷ÊÆÅĞ¶Ï
-//		if (trend == 1)
-//			R1.scanflag = 2;	//	µ¥Ôö
-//		if (trend == 2)
-//			R1.scanflag = 3;	//	µ¥¼õ
-//		if (trend == 3)
-//			R1.scanflag = 4;	//	ÏÈ¼õºóÔö
-//		if (trend == 4)
-//			R1.scanflag = 5;	//	ÏÈÔöºó¼õ
-//		if (trend != 0 && trend != 5)
-//		{
-//			//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-//			R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-//			R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-//			Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-//			R1.isSelfRotate = false;
-//		}
-//		break;
-//	}
-//	case 2:
-//	{	//Èç¹ûÒ»¿ªÊ¼¾ÍÊÇÔö´ó£¬ËµÃ÷ÔÚ×îµÍµã×ó²à¡£ÔòË³Ê±Õë×ª¶¯
-//		if (Scan(false) == 1)
-//		{
-//			if (R1.PosTemp.size() > 50)	//	ÕâÀïÈ·±£ÔÚ×îµÍµã×ó²àÓĞ50¸ö²ÉÑùµã
-//			{
-//				R1.AngleOut = 0.0;
-//				R1.PosTemp.clear();
-//				R1.angles.clear();
-//				R1.PosTempKF.clear();
-//				R1.anglesKF.clear();
-//				R1.isSelfRotate = false;
-//				R1.scanflag = 7;
-//			}
-//		}
-//		break;
-//	}
-//	case 3:
-//	{
-//		if (Scan(false) == 4)	//¼õĞ¡->ÏÈ¼õºóÔö¡£µÈ´ıÏÈ¼õºóÔö³öÏÖ
-//		{
-//			if (R1.PosTemp.size() >= 40)
-//			{
-//				AfxMessageBox(_T("ÔÚÓÒ²àÇÒµãÊı´óÓÚ40"));
-//				possize = R1.PosTemp.size();	//	¼ÇÂ¼µ±Ç°µã¸öÊı£¬ºóĞøÔÙ¼ì²â50¸öµã
-//				R1.scanflag = 6;
-//			}
-//			else   //µ±×ó²à¼ì²âµ½µÄµãĞ¡ÓÚ40¸ö
-//			{
-//				R1.isSelfRotate = false;
-//				AfxMessageBox(_T("ÔÚ×ó²àÇÒµãÊıĞ¡ÓÚ40"));
-//				R1.scanflag = 4;	// »Ø×ª5¡ã
-//			}
-//		}
-//		break;
-//	}
-//	case 4:
-//	{
-//		if (SelfRotate(5))	//	ÏÈ¼õºóÔö£¨ËµÃ÷¾ÍÔÚ×îµÍµã¸½½ü£©->ÔòË³Ê±Õë×ª5¡ã
-//		{
-//			R1.AngleOut = 0.0;
-//			R1.PosTemp.clear();
-//			R1.angles.clear();
-//			R1.PosTempKF.clear();
-//			R1.anglesKF.clear();
-//			R1.isSelfRotate = false;
-//			R1.scanflag = 3;
-//		}
-//		break;
-//	}
-//	case 5:
-//		break;
-//	case 6:
-//	{
-//		if (Scan(false) == 1)	//	Èç¹ûxÖµµ¥ÔöÇÒ¼ì²âµ½×îµÍµãºóÔÙ¼ì²âµ½50¸ö
-//		{
-//			if ((R1.PosTemp.size() - possize) > 50)
-//			{
-//				AfxMessageBox(_T("ÓÒ²àµ½×îµÍµãÔÙµ½×ó²à50µã"));
-//				//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-//				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-//				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-//				Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-//				R1.isSelfRotate = false;
-//				flag = 1;
-//				//R1.scanflag = 9;
-//			}
-//		}
-//		break;
-//	}
-//	case 7:
-//	{
-//		//Èç¹ûÒ»¿ªÊ¼¾ÍÊÇÔö´ó£¬ËµÃ÷ÔÚ×îµÍµã×ó²à¡£ÔòË³Ê±Õë×ª¶¯
-//		if (Scan(true) == 4)	//Ôö´ó->ÏÈ¼õºóÔö¡£µÈ´ıÏÈ¼õºóÔö³öÏÖ
-//		{
-//			possize = R1.PosTemp.size();	//	¼ÇÂ¼µ±Ç°µã¸öÊı£¬ºóĞøÔÙ¼ì²â50¸öµã
-//			R1.scanflag = 8;
-//		}
-//		break;
-//	}
-//	case 8:
-//	{
-//		if (Scan(true) == 1)	//	Èç¹ûxÖµµ¥ÔöÇÒ¼ì²âµ½×îµÍµãºóÔÙ¼ì²âµ½50¸ö
-//		{
-//			if ((R1.PosTemp.size() - possize) > 50)
-//			{
-//				//	ÏÈ¹Ø±Õµç»ú£¬Í£Ö¹Ğı×ª
-//				R1.ClearAllV();          //Çå¿ÕËùÓĞµç»úÏßËÙ¶È
-//				R1.V2PSC();              //¸üĞÂËÙ¶Èµ½PSC
-//				Port1.MotorCtrl(R1.PSC);  // ËùÓĞµç»úËÙ¶ÈÎª0
-//				R1.isSelfRotate = false;
-//				flag = 1;
-//				/*R1.scanflag = 9;*/
-//			}
-//		}
-//		break;
-//	}
-//	case 9:
-//	{
-//
-//		break;
-//	}
-//	default:
-//		break;
-//	}
-//
-//	if (flag == 1)
-//	{
-//		AfxMessageBox(_T("¼´½«»Ø×ª"));
-//		return true;
-//	}
-//	else
-//		return false;
-//}
-
-void CPage1Dlg::CalculateAngle(vector<Point2d>& PosTemp, vector<double>& angles)
-{
-	std::vector<coeffs> p = ransacQuadraticFit(PosTemp, 1000, 10.0, 0.5);
-	plotSequence(PosTemp, p.front(), 'x');
-	double x_index = round(p[0].index);
-	double y_index = round(p[1].index);
-	int index = static_cast<int>(round((x_index + y_index) / 2.0));
-	if (angles.back() < 0)
-	{
-		R1.SetAngle = angles.back() - angles.back()*(p[0].index / angles.size()) + 8.5;
-	}
-	if (angles.back() > 0)
-	{
-		R1.SetAngle = abs(angles.back() - angles.back()*(p[0].index / angles.size())) + 8.5;
-		//R1.SetAngle = angles.back()*(p[0].index / angles.size()) - angles.back() + 8.0;
-	}
-	angles.clear();	//	Çå¿ÕÊı¾İ£¬²»ÒªÓ°ÏìÏÂÒ»´Î¼ÆËã½Ç¶È
-	PosTemp.clear();
-}
 
 double CPage1Dlg::CalculateHori()
 {

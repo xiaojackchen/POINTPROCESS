@@ -707,7 +707,9 @@ std::pair<double, double> LinearFit(const std::vector<double>& xData, const std:
 void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& yData,
 	const std::pair<double, double>& coefficients,
 	const std::string& title,
-	int W, int H)
+	int W, int H,
+	bool show,
+	const std::string& saveName)
 {
 	if (!g_plotFitEnabled) return;
 	if (xData.empty() || yData.empty() || xData.size() != yData.size()) {
@@ -824,12 +826,17 @@ void plotLinearFit(const std::vector<double>& xData, const std::vector<double>& 
 
 	// 保存图片到进程当前目录（保底，随时可打开查看）
 	{
-		std::string fname = "fit_hori.png";
-		if (title == "Verti Fit") fname = "fit_vert.png";
-		else if (title == "Angle Fit") fname = "fit_angle.png";
+		std::string fname = saveName;
+		if (fname.empty())
+		{
+			fname = "fit_hori.png";
+			if (title == "Verti Fit") fname = "fit_vert.png";
+			else if (title == "Angle Fit") fname = "fit_angle.png";
+		}
 		cv::imwrite(fname, img);
 	}
-	// 显示图像：必须 waitKey 才刷新窗口；静态守卫防止 OnTimer 重入
+	// 显示窗口并等待 waitKey；s_inPlot 防重入，避免 OnTimer 重入本函数
+	if (show)
 	{
 		static bool s_inPlot = false;
 		if (!s_inPlot)

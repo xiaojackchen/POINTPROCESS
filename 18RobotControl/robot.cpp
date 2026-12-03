@@ -55,21 +55,28 @@ void Robot::Init() {
 	SetHoriDis = 0.0;
 	SetVertiDis = 0.0;
 
+	// 标定系数：开机时未标定（或没有历史标定数据）先按 0 处理
+	// 避免初始位置的未初始化内存值，等启动时 LoadCalibrationData() 覆盖
+	// 上次保存的标定数据在启动时读回，这里先给默认值
+	Hori_a = 0.0;
+	Hori_b = 0.0;
+	Verti_a = 0.0;
+	Verti_b = 0.0;
+	Angle_a = 0.0;
+	Angle_b = 0.0;
+
 	isHoriMove = false;
 	isVertiMove = false;
 	isSelfRotate = false;
-	FindInitialState = ScanTurnFlag;	// 未点按钮前停在初始态，避免误进 Scan 分支
+	FindInitialState = AngleInitPrev;	// 未点按钮前停在角度回零态
 	HoriMoveCpFlag = false;
 	VertiMoveCpFlag = false;
 	califlag = 0;
 	Hcaliflag = 0;
 	Vcaliflag = 0;
 	calicnt = 0;
-	scanflag = 0;
-	scanbool = false;
-	trend = 0;
 }
-// 输入单位rps,电机旋转角速度转为单片机PSC信号
+// 速度换算：rps 转 PSC（脉冲/秒）
 short Robot::W2PSC(double SetSpeed) {
 	short PSC = 0;
 	if (SetSpeed) {
