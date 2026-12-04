@@ -31,6 +31,7 @@ public:
 
 protected:
 	virtual void DoDataExchange(CDataExchange* pDX);    // DDX/DDV 支持
+	virtual BOOL OnInitDialog();							// 建立控件后载入上次保存的固定点
 	CPage2Dlg m_page2;
 	CVertTestDlg m_vertTestDlg;	// 「竖直测试」非模态弹窗（实时显示 R1.VertOut）
 	DECLARE_MESSAGE_MAP()
@@ -118,4 +119,8 @@ public:
 	afx_msg void OnEnChangeEdit10();
 	afx_msg void OnEnChangeEditFixedX();	// 固定点 X 像素坐标（Edit Control）
 	afx_msg void OnEnChangeEditFixedY();	// 固定点 Y 像素坐标（Edit Control）
+	afx_msg void OnBnClickedButtonFixedSet();	// 设置固定点：把编辑框坐标校验后写入 CaliData 并刷新叠加层
+	afx_msg void OnBnClickedButtonInterLine();	// 调试：叠加/取消两交点连线（含固定点垂足与像素距离）
+	void LoadFixedPointData();			// 启动时读回上次保存的固定点，回填编辑框
+	void SaveFixedPointData(int fx, int fy);	// 覆盖写入 CaliData\fixed_point.txt
 };

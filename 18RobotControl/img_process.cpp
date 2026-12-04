@@ -430,11 +430,11 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
 
 
     // 4.自适应阈值
-    //Img_adaptiveThreshold(data.gray, data.binary);
+    Img_adaptiveThreshold(data.gray, data.binary);
 	//cv::threshold(data.gray, data.binary, 0, 255, THRESH_BINARY | THRESH_OTSU);
 	
-	double t = cv::threshold(data.gray, data.binary, 0, 255, THRESH_OTSU);
-	cv::threshold(data.gray, data.binary, t*0.8, 255, THRESH_BINARY);
+	//double t = cv::threshold(data.gray, data.binary, 0, 255, THRESH_OTSU);
+	//cv::threshold(data.gray, data.binary, t*0.8, 255, THRESH_BINARY);
 	//分区域ostu
 	/*if (data.lastIntersection.x > 0 && data.lastIntersection.y > 0 &&
 		data.lastIntersection2.x > 0 && data.lastIntersection2.y > 0) {
@@ -461,12 +461,13 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
 		double t = cv::threshold(data.gray, data.binary, 0, 255, THRESH_OTSU);
 		cv::threshold(data.gray, data.binary, t*0.8, 255, THRESH_BINARY);
 	}*/
-	Img_close(data.binary, data.binary, 10, 15);
+	//Img_close(data.binary, data.binary, 10, 15);
+	Img_open(data.binary, data.binary, 1, 3);
 	if (g_showImageDebug) cv::imshow("roi binary", data.binary);
 
 
     // 5.面积阈值处理
-    //Img_areaThreshold(data.binary, data.binary, 100);
+    Img_areaThreshold(data.binary, data.binary, 100);
 
     // 6.开操作
     //Img_open(data.binary, data.binary, 1, 3);

@@ -51,6 +51,7 @@ static int g_videoSourceFlag = 0;  // 0: 摄像头，1: 视频文件
 static std::string g_videoFilePath;  // 已加载的视频文件路径
 static std::atomic<bool> g_showVertHoughLine(false);	// 调试按钮：在预览画面上叠加 75° Hough 直线
 static std::atomic<bool> g_caliVertHoughOverlay(false);	// 竖直标定期间自动叠加同一条线
+static std::atomic<bool> g_showInterConnLine(false);	// 调试按钮：在预览画面上叠加 P1—P2 连线与固定点到该线的垂足
 
 // 用户输入的固定点像素坐标（-1 表示未输入/无效）。UI 线程写入，图像叠加层读取，
 // 用于在画面上显示 y = 固定点 y 的水平参考线。
@@ -760,6 +761,17 @@ void CPage1Dlg::DoDataExchange(CDataExchange* pDX)	// CPage1Dlg 类的数据交换函数
 	DDX_Check(pDX, IDC_CHECK_LIMIT_TEST, m_bLimitTest);	// 限位测试模式复选框
 }
 
+// 控件建立后立即读回上次保存的固定点（CaliData\fixed_point.txt），回填两个编辑框。
+// 没有历史文件时什么都不做：编辑框留空、画面不画固定点，与首次运行表现一致。
+BOOL CPage1Dlg::OnInitDialog()
+{
+	CDialogEx::OnInitDialog();
+
+	LoadFixedPointData();
+
+	return TRUE;	// 除非将焦点设置到控件，否则返回 TRUE
+}
+
 // CPage1Dlg 类的消息映射表实现，用于处理对话框的消息。
 // BEGIN_MESSAGE_MAP宏定义了CPage1Dlg类的消息处理映射关系，告诉MFC框架当特定消息发生时应该调用哪个成员函数。
 BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
@@ -799,8 +811,10 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_CHECK_LIMIT_TEST, &CPage1Dlg::OnBnClickedCheckLimitTest)
 	ON_BN_CLICKED(IDC_BUTTON_VERT_TEST, &CPage1Dlg::OnBnClickedButtonVertTest)
 	ON_BN_CLICKED(IDC_BUTTON_HOUGH_LINE, &CPage1Dlg::OnBnClickedButtonHoughLine)
+	ON_BN_CLICKED(IDC_BUTTON_INTER_LINE, &CPage1Dlg::OnBnClickedButtonInterLine)
 
 	ON_BN_CLICKED(IDC_BUTTON_ROI_DEBUG, &CPage1Dlg::OnBnClickedButtonRoiDebug)
+	ON_BN_CLICKED(IDC_BUTTON_FIXED_SET, &CPage1Dlg::OnBnClickedButtonFixedSet)
 END_MESSAGE_MAP()
 // 日志写入接口
 bool WriteToLogEnd(const CString& filePath, const CString& message){
@@ -842,6 +856,10 @@ static bool g_vertiCaliValid = false;	// 同上，竖直
 // 磁盘上是否已有一份可用的角度拟合数据。g_angleCaliValid 会在重新标定开始时被清掉，
 // 用它单独记一份，避免一次失败的重标定把上次成功的角度数据在文件里标成无效。
 static bool g_angleCaliStored = false;
+
+// 水平标定的采样量版本：2 = 固定点到 P1—P2 连线的有符号像素距离，1（无此键）= 旧版取 P1.x。
+// 两者量纲和零点都不一样，旧系数不能沿用，载入时按这个值判掉。
+static const int kHoriMetricDist = 2;
 
 static const int kCaliAxisHori = 0;
 static const int kCaliAxisVerti = 1;
@@ -910,6 +928,7 @@ void CPage1Dlg::LoadCalibrationData()
 
 	double ha = 0.0, hb = 0.0, va = 0.0, vb = 0.0, aa = 0.0, ab = 0.0;
 	bool hValid = false, vValid = false, aValid = false;
+	int hMetric = 0;	// 水平标定的采样量版本，见 kHoriMetricDist
 
 	std::string line;
 	while (std::getline(in, line))
@@ -923,6 +942,7 @@ void CPage1Dlg::LoadCalibrationData()
 
 		if (key == "hori_valid")       hValid = (std::atoi(val.c_str()) != 0);
 		else if (key == "hori_a")      ha = std::atof(val.c_str());
+		else if (key == "hori_metric") hMetric = std::atoi(val.c_str());
 		else if (key == "hori_b")      hb = std::atof(val.c_str());
 		else if (key == "verti_valid") vValid = (std::atoi(val.c_str()) != 0);
 		else if (key == "verti_a")     va = std::atof(val.c_str());
@@ -932,6 +952,13 @@ void CPage1Dlg::LoadCalibrationData()
 		else if (key == "angle_b")     ab = std::atof(val.c_str());
 	}
 	in.close();
+
+	// 旧版水平系数是按 P1.x 拟合的，与现在的“固定点到连线距离”不可比，直接作废
+	if (hValid && hMetric != kHoriMetricDist)
+	{
+		std::cout << "水平标定数据是旧采样量(P1.x)拟合的，与当前(固定点到连线距离)不兼容，已忽略，请重新做水平标定" << std::endl;
+		hValid = false;
+	}
 
 	// 只有标定过的轴才覆盖：缺失的轴保持 0，界面行为与首次运行一致
 	if (hValid) { R1.Hori_a = ha;  R1.Hori_b = hb;  g_horiCaliValid = true; }
@@ -967,6 +994,7 @@ void CPage1Dlg::SaveCalibrationData()
 	out << "saved_at=" << stamp << "\n";
 	out << std::setprecision(12);
 	out << "hori_valid=" << (g_horiCaliValid ? 1 : 0) << "\n";
+	out << "hori_metric=" << kHoriMetricDist << "\n";	// 采样量版本：2 = 固定点到 P1P2 连线距离
 	out << "hori_a=" << R1.Hori_a << "\n";
 	out << "hori_b=" << R1.Hori_b << "\n";
 	out << "hori_n=" << R1.HoriPoints.size() << "\n";
@@ -1458,6 +1486,84 @@ static void DrawFixedPointOverlay(cv::Mat& img)
 		0.5, color, 1, cv::LINE_AA);
 }
 
+// 固定点到 P1—P2 连线的有符号垂直距离（像素）。水平标定 / 水平初始都用这个量：
+// 相机固定、工件水平移动时，这条焊缝线整体平移而固定点不动，距离随位移线性变化。
+// 符号取 (P2-P1) × (fixed-P1) 的 z 分量：P1/P2 顺序由 collectPoints 固定（0=P1、1=P2），
+// 同一台设备上符号稳定。不能取绝对值 —— 绝对距离在过零点折返，没法做线性拟合。
+static bool FixedPointLineDist(const cv::Point2d& p1, const cv::Point2d& p2,
+	const cv::Point2d& fixed, int imgW, int imgH, double& dist)
+{
+	if (!(p1.x > 0 && p1.y > 0 && p1.x < imgW && p1.y < imgH)) return false;
+	if (!(p2.x > 0 && p2.y > 0 && p2.x < imgW && p2.y < imgH)) return false;
+
+	const double dx = p2.x - p1.x;
+	const double dy = p2.y - p1.y;
+	const double len = std::hypot(dx, dy);
+	if (len < 1e-6) return false;	// 两交点重合：没有连线方向
+
+	dist = (dx * (fixed.y - p1.y) - dy * (fixed.x - p1.x)) / len;
+	return std::isfinite(dist);
+}
+
+// 调试用：画出两交点连线，并标出固定点到这条线的垂足与距离（就是水平标定的采样量）。
+// 由「两交点连线」按钮切换，只在预览叠加层里画，不参与任何计算。
+static void DrawIntersectionConnLine(cv::Mat& img, const ImgData& data)
+{
+	const cv::Point2d p1 = data.intersection;
+	const cv::Point2d p2 = data.intersection2;
+	if (!(p1.x > 0 && p1.y > 0 && p1.x < img.cols && p1.y < img.rows) ||
+		!(p2.x > 0 && p2.y > 0 && p2.x < img.cols && p2.y < img.rows))
+	{
+		cv::putText(img, "No P1/P2 line", cv::Point(8, 44),
+			cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
+		return;
+	}
+
+	const cv::Scalar color(255, 255, 0);	// BGR 青色：避开 ROI 绿 / P1 黄 / P2 品红 / 固定点橙
+	const cv::Point a(cvRound(p1.x), cvRound(p1.y));
+	const cv::Point b(cvRound(p2.x), cvRound(p2.y));
+	cv::line(img, a, b, color, 2, cv::LINE_AA);
+
+	// 两端加短横标记，缩略图下也能看清连线端点
+	const int tick = 6;
+	cv::line(img, a + cv::Point(-tick, 0), a + cv::Point(tick, 0), color, 1, cv::LINE_AA);
+	cv::line(img, b + cv::Point(-tick, 0), b + cv::Point(tick, 0), color, 1, cv::LINE_AA);
+
+	const double dx = p2.x - p1.x;
+	const double dy = p2.y - p1.y;
+	const double len2 = dx * dx + dy * dy;
+	if (len2 > 1e-9)
+	{
+		// 中点标倾角：确认这条线就是角度标定用的那条
+		const cv::Point mid(cvRound((p1.x + p2.x) * 0.5), cvRound((p1.y + p2.y) * 0.5));
+		const double ang = std::atan2(dy, dx) * 180.0 / CV_PI;
+		char angText[64];
+		std::snprintf(angText, sizeof(angText), "P1-P2 %.2f deg", ang);
+		cv::putText(img, angText, mid + cv::Point(8, -8), cv::FONT_HERSHEY_SIMPLEX,
+			0.5, color, 1, cv::LINE_AA);
+	}
+
+	// 固定点 → 垂足 → 距离数值：直接把水平标定的采样量显示出来
+	const int fx = g_fixedPointX.load(std::memory_order_relaxed);
+	const int fy = g_fixedPointY.load(std::memory_order_relaxed);
+	double dist = 0.0;
+	if (fx >= 0 && fy >= 0 && len2 > 1e-9 &&
+		FixedPointLineDist(p1, p2, cv::Point2d(fx, fy), img.cols, img.rows, dist))
+	{
+		// 垂足 = P1 + t*(P2-P1)，t 为固定点在连线上的投影参数
+		const double t = ((fx - p1.x) * dx + (fy - p1.y) * dy) / len2;
+		const cv::Point foot(cvRound(p1.x + t * dx), cvRound(p1.y + t * dy));
+		cv::line(img, cv::Point(fx, fy), foot, color, 1, cv::LINE_AA);
+		cv::circle(img, foot, 3, color, -1, cv::LINE_AA);
+
+		char distText[96];
+		std::snprintf(distText, sizeof(distText), "d = %.2f px", dist);
+		const int ty2 = (foot.y > 20) ? (foot.y - 10) : (foot.y + 20);
+		cv::putText(img, distText, cv::Point(foot.x + 8, ty2), cv::FONT_HERSHEY_SIMPLEX,
+			0.5, color, 1, cv::LINE_AA);
+	}
+}
+
 // 在图像上标记两个交点，并画出跟踪 ROI 条带与每个交点最终对应的两条直线
 // P1：-86 度与 75 度直线的交点；P2：86 度与 -75 度直线的交点
 static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
@@ -1540,7 +1646,7 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 	// 把框画出来是为了肉眼确认：框有没有真的套住焊缝、偏移量（cx±20 / cy±150 这类）调得对不对。
 	// 数据来自 data.refine_box[2]，由 roiProcess 填，与传进 createRoiMasks 的是同一组值；
 	// valid == false 说明该点本帧没精修（没有精修中心，沿用 Hough 结果），此时不画。
-	const cv::Scalar kRefineColor[2][2] = {
+	/*const cv::Scalar kRefineColor[2][2] = {
 		{ cv::Scalar(0, 255, 0),   cv::Scalar(255, 0, 0)   },	// P1：上区域绿 / 下区域蓝
 		{ cv::Scalar(255, 255, 0), cv::Scalar(0, 165, 255) }	// P2：上区域青 / 下区域橙
 	};
@@ -1567,7 +1673,7 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 			cv::putText(img, tag, cv::Point(upBox.x + 2, upBox.y + 12),
 				cv::FONT_HERSHEY_SIMPLEX, 0.4, kRefineColor[k][0], 1, cv::LINE_AA);
 		}
-	}
+	}*/
 
 	// 第一交点：InterPointUpdate 已把它更新为最终值（含精修和单点回退）
 	cv::Point2d point = data.intersection;
@@ -1597,6 +1703,9 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 	if (g_showVertHoughLine.load(std::memory_order_relaxed) ||
 	    g_caliVertHoughOverlay.load(std::memory_order_relaxed))
 		DrawVertCali75DegLine(img, data);
+
+	if (g_showInterConnLine.load(std::memory_order_relaxed))
+		DrawIntersectionConnLine(img, data);	// 调试：P1—P2 连线 + 固定点垂足/距离
 
 	DrawFixedPointOverlay(img);	// 固定点：y = 固定点 y 的水平参考线
 }
@@ -1967,6 +2076,22 @@ void CPage1Dlg::CalibrateHori()
 		Log.OpenFile("HORICALIBRATE", Log.HoriCalibrateFile);
 		std::cout << "CalibrateHori 采集帧率(fps)=" << MeasureCaptureFps(400) << std::endl;
 
+		// 采样量已改为「固定点到 P1—P2 连线的有符号像素距离」，没有固定点就无从取数
+		const int fixX = g_fixedPointX.load(std::memory_order_relaxed);
+		const int fixY = g_fixedPointY.load(std::memory_order_relaxed);
+		if (fixX < 0 || fixY < 0)
+		{
+			Log.HoriCalibrateFile << "fixed point not set, abort" << "\n";
+			Log.CloseFile(Log.HoriCalibrateFile);
+			KillTimer(5);
+			R1.califlag = 0;
+			R1.Hcaliflag = 0;
+			AfxMessageBox(_T("水平标定现在用「固定点到两交点连线的像素距离」作采样量，\n")
+				_T("请先在界面左下角填写固定点 X / Y，并点一下「设置固定点」。"));
+			return;
+		}
+		const cv::Point2d fixPt(fixX, fixY);
+
 		for (int i = 0; i < 10; ++i)
 		{
 			if (!WaitSettleFrame(frame, settleMs))
@@ -1974,9 +2099,17 @@ void CPage1Dlg::CalibrateHori()
 				Log.HoriCalibrateFile << "wait fresh frame timeout, abort" << "\n";
 				break;
 			}
-			double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
-			sumx.push_back(x_temp);
-			Log.HoriCalibrateFile << x_temp << "\n";
+			// 采样量：固定点到 P1—P2 连线的有符号垂直距离（旧版取 P1 的 x 坐标）
+			const vector<Point2d> pts = task.getIntersection(framedata, frame, Point2d(0, 0));
+			double d_temp = 0.0;
+			if (pts.size() < 2 ||
+				!FixedPointLineDist(pts[0], pts[1], fixPt, frame.cols, frame.rows, d_temp))
+			{
+				Log.HoriCalibrateFile << "no valid P1/P2 line, skip" << "\n";
+				continue;	// 本帧两个交点不全，不能算连线；丢掉，别拿 0 当样本
+			}
+			sumx.push_back(d_temp);
+			Log.HoriCalibrateFile << d_temp << "\n";
 		}
 		if (sumx.size() < 3)
 		{
@@ -3272,6 +3405,16 @@ double CPage1Dlg::CalculateHori()
 		return 0;
 	}
 	std::cout << "CalculateHori 采集帧率(fps)=" << MeasureCaptureFps(400) << std::endl;
+
+	// 采样量已改为「固定点到 P1—P2 连线的有符号像素距离」，与 CalibrateHori 保持同一个量
+	const int fixX = g_fixedPointX.load(std::memory_order_relaxed);
+	const int fixY = g_fixedPointY.load(std::memory_order_relaxed);
+	if (fixX < 0 || fixY < 0)
+	{
+		AfxMessageBox(_T("水平初始需要固定点：请先在界面左下角填写固定点 X / Y，并点一下「设置固定点」。"));
+		return 0;
+	}
+	const cv::Point2d fixPt(fixX, fixY);
 	cv::Mat frame;
 	const DWORD settleMs = 150;	// 每次取帧前等待固定时长，与帧率解耦（原 8 帧@30fps约267ms）
 	vector<double> sumx, sumx1;
@@ -3282,8 +3425,12 @@ double CPage1Dlg::CalculateHori()
 			std::cout << "CalculateHori: 等待新帧超时，终止本次取帧" << std::endl;
 			break;
 		}
-		double x_temp = (task.getIntersection(framedata, frame, Point2d(0, 0)))[0].x;
-		sumx.push_back(x_temp);
+		const vector<Point2d> pts = task.getIntersection(framedata, frame, Point2d(0, 0));
+		double d_temp = 0.0;
+		if (pts.size() < 2 ||
+			!FixedPointLineDist(pts[0], pts[1], fixPt, frame.cols, frame.rows, d_temp))
+			continue;	// 两个交点不全，本帧没有可用的连线
+		sumx.push_back(d_temp);
 	}
 	if (sumx.size() < 3)
 	{
@@ -3596,6 +3743,32 @@ void CPage1Dlg::OnBnClickedButtonHoughLine()
 	}
 }
 
+// 「两交点连线」调试按钮：切换 P1—P2 连线的叠加显示（含固定点垂足与像素距离）。
+// 交互与「竖直标定直线」一致：按一次显示、再按一次隐藏，按钮文字跟着变。
+void CPage1Dlg::OnBnClickedButtonInterLine()
+{
+	const bool show = !g_showInterConnLine.load();
+	g_showInterConnLine.store(show);
+	SetDlgItemText(IDC_BUTTON_INTER_LINE, show ? _T("隐藏连线") : _T("两交点连线"));
+
+	// 立即刷新一帧，按下去就能看到效果；标定进行中不抢它的帧
+	// （标定自己的画面也会带上这个叠加层，因为开关在 DrawVideoOverlay 里）
+	if (R1.califlag == 0)
+	{
+		cv::Mat frame;
+		if (!GetProcessFrame(frame))
+		{
+			AfxMessageBox(_T("没有可用的图像帧，请先点击“加载图像”或“视频加载”。"));
+			return;
+		}
+		const long long jobId = SubmitProcessFrame(frame);
+		cv::Mat display;
+		cv::Point2d p1(0, 0), p2(0, 0);
+		if (WaitProcessIntersection(jobId, p1, p2, 2000, &display) && !display.empty())
+			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
+	}
+}
+
 // 解析编辑框中的像素坐标：空串、非数字或带多余字符都视为无效
 static bool ParsePixelCoord(const CString& text, int& value)
 {
@@ -3636,4 +3809,145 @@ void CPage1Dlg::OnEnChangeEditFixedX()
 void CPage1Dlg::OnEnChangeEditFixedY()
 {
 	RefreshFixedPointFromControls(this);
+}
+
+// ---------------------------------------------------------------------------
+// 固定点持久化：CaliData\fixed_point.txt（与标定数据同目录、同格式 key=value）
+//   「设置固定点」按钮按下时写入，程序启动时由 OnInitDialog 读回并回填编辑框。
+//   只决定叠加层那条水平参考线和十字标记，不参与识别 / 标定计算。
+//   文件缺失或 fixed_y < 0 时按“未设置”处理，画面不画固定点。
+// ---------------------------------------------------------------------------
+static std::wstring GetFixedPointFileW() { return GetCaliDirW() + L"\\fixed_point.txt"; }
+
+void CPage1Dlg::LoadFixedPointData()
+{
+	std::ifstream in(GetFixedPointFileW().c_str());
+	if (!in.is_open())
+		return;		// 没有历史固定点：保持未设置状态
+
+	int fx = -1, fy = -1;
+	std::string line;
+	while (std::getline(in, line))
+	{
+		line = TrimAscii(line);
+		if (line.empty() || line[0] == '#') continue;
+		const size_t eq = line.find('=');
+		if (eq == std::string::npos) continue;
+		const std::string key = TrimAscii(line.substr(0, eq));
+		const std::string val = TrimAscii(line.substr(eq + 1));
+
+		if (key == "fixed_x")      fx = std::atoi(val.c_str());
+		else if (key == "fixed_y") fy = std::atoi(val.c_str());
+	}
+	in.close();
+
+	if (fy < 0)
+		return;
+
+	// 先回填编辑框：SetDlgItemInt 会触发 EN_CHANGE，RefreshFixedPointFromControls 顺带把坐标刷进叠加层
+	if (fx >= 0)
+		SetDlgItemInt(IDC_EDIT_FIXED_X, static_cast<UINT>(fx), FALSE);
+	SetDlgItemInt(IDC_EDIT_FIXED_Y, static_cast<UINT>(fy), FALSE);
+
+	// 再兜一次，保证 x 留空时叠加层拿到的是 -1（只画水平线）
+	g_fixedPointX.store(fx, std::memory_order_relaxed);
+	g_fixedPointY.store(fy, std::memory_order_relaxed);
+
+	std::cout << "已载入固定点: (" << fx << ", " << fy << ")" << std::endl;
+}
+
+void CPage1Dlg::SaveFixedPointData(int fx, int fy)
+{
+	std::ofstream out(GetFixedPointFileW().c_str(), std::ios::out | std::ios::trunc);
+	if (!out.is_open())
+	{
+		std::cout << "固定点保存失败（CaliData 目录不可写）" << std::endl;
+		return;
+	}
+
+	const time_t now = ::time(nullptr);
+	tm tmv = {};
+	localtime_s(&tmv, &now);
+	char stamp[32] = { 0 };
+	std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &tmv);
+
+	out << "# 18RobotControl 固定点：界面「设置固定点」按钮写入，启动时自动载入\n";
+	out << "saved_at=" << stamp << "\n";
+	out << "fixed_x=" << fx << "\n";		// -1 表示只设了 Y（不标十字，只画水平参考线）
+	out << "fixed_y=" << fy << "\n";
+	out.flush();
+	out.close();
+
+	std::cout << "固定点已保存(" << stamp << "): (" << fx << ", " << fy << ")" << std::endl;
+}
+
+// 「设置固定点」：校验编辑框里的坐标 → 写入 CaliData\fixed_point.txt → 立刻作用于叠加层。
+// X 允许留空（只画 y = 固定点 的水平参考线），Y 必须填且在画面高度范围内。
+void CPage1Dlg::OnBnClickedButtonFixedSet()
+{
+	CString sx, sy;
+	GetDlgItemText(IDC_EDIT_FIXED_X, sx);
+	GetDlgItemText(IDC_EDIT_FIXED_Y, sy);
+	sx.Trim();
+	sy.Trim();
+
+	int fx = -1, fy = -1;
+	const bool hasX = ParsePixelCoord(sx, fx);
+	const bool hasY = ParsePixelCoord(sy, fy);
+
+	if (!hasY || fy < 0)
+	{
+		AfxMessageBox(_T("请先在「固定点Y」里填写水平参考线的行号（像素坐标，非负整数）。"),
+			MB_ICONWARNING | MB_OK);
+		GetDlgItem(IDC_EDIT_FIXED_Y)->SetFocus();
+		return;
+	}
+	if (hasX && fx < 0)
+	{
+		AfxMessageBox(_T("「固定点X」不能为负数。留空表示只画水平参考线、不标十字。"),
+			MB_ICONWARNING | MB_OK);
+		GetDlgItem(IDC_EDIT_FIXED_X)->SetFocus();
+		return;
+	}
+
+	// 有当前帧时按实际画面尺寸校验，避免存进一个永远画不出来的坐标（没开视频则跳过）
+	int cols = 0, rows = 0;
+	{
+		std::lock_guard<std::mutex> rk(g_procResultLock);
+		if (!g_procDisplay.empty())
+		{
+			cols = g_procDisplay.cols;
+			rows = g_procDisplay.rows;
+		}
+	}
+	if (rows > 0 && fy >= rows)
+	{
+		CString msg;
+		msg.Format(_T("固定点Y = %d 超出画面高度 %d，请重新填写。"), fy, rows);
+		AfxMessageBox(msg, MB_ICONWARNING | MB_OK);
+		GetDlgItem(IDC_EDIT_FIXED_Y)->SetFocus();
+		return;
+	}
+	if (cols > 0 && hasX && fx >= cols)
+	{
+		CString msg;
+		msg.Format(_T("固定点X = %d 超出画面宽度 %d，请重新填写。"), fx, cols);
+		AfxMessageBox(msg, MB_ICONWARNING | MB_OK);
+		GetDlgItem(IDC_EDIT_FIXED_X)->SetFocus();
+		return;
+	}
+
+	const int saveX = hasX ? fx : -1;
+	SaveFixedPointData(saveX, fy);
+
+	// 立即生效：叠加层读的就是这两个原子量，下一帧就能看到
+	g_fixedPointX.store(saveX, std::memory_order_relaxed);
+	g_fixedPointY.store(fy, std::memory_order_relaxed);
+
+	CString msg;
+	if (hasX)
+		msg.Format(_T("固定点已保存：X = %d，Y = %d。\n\n文件：CaliData\\fixed_point.txt\n叠加层下一帧生效，程序下次启动会自动载入。"), saveX, fy);
+	else
+		msg.Format(_T("固定点已保存：只设了 Y = %d（X 未设置，只画水平参考线）。\n\n文件：CaliData\\fixed_point.txt\n程序下次启动会自动载入。"), fy);
+	AfxMessageBox(msg, MB_ICONINFORMATION | MB_OK);
 }
