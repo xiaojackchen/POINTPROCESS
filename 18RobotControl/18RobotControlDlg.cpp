@@ -216,11 +216,11 @@ BOOL CMy18RobotControlDlg::OnInitDialog()
 		rectTab.Width(), rectTab.Height(), SWP_HIDEWINDOW);
 	m_page1.ShowWindow(SW_SHOW);  // 默认显示第一个子页面
 	// 重定向 cout 到文件。使用堆对象保证整个程序运行期间缓冲区始终有效
-	/*static CLogUtf8Buf* debugLog = new CLogUtf8Buf("debug_log.txt");
+	static CLogUtf8Buf* debugLog = new CLogUtf8Buf("debug_log.txt");
 	if (debugLog->IsOpen()) {
 		std::cout.rdbuf(debugLog);
 		std::cout << std::unitbuf;  // 每次输出立即刷新，便于实时查看
-	}*/
+	}
 	return TRUE;  // 除非将焦点设置到控件，否则返回 TRUE
 }
 

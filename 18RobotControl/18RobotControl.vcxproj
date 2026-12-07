@@ -217,6 +217,7 @@
     <ClInclude Include="Page2Dlg.h" />
     <ClInclude Include="Page3Dlg.h" />
     <ClInclude Include="VertTestDlg.h" />
+    <ClInclude Include="TestDlg.h" />
     <ClInclude Include="particlefilter.h" />
     <ClInclude Include="Resource.h" />
     <ClInclude Include="robot.h" />
@@ -241,6 +242,7 @@
     <ClCompile Include="Page2Dlg.cpp" />
     <ClCompile Include="Page3Dlg.cpp" />
     <ClCompile Include="VertTestDlg.cpp" />
+    <ClCompile Include="TestDlg.cpp" />
     <ClCompile Include="particlefilter.cpp" />
     <ClCompile Include="robot.cpp" />
     <ClCompile Include="SerialPort.cpp" />

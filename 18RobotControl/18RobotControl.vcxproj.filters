@@ -45,6 +45,9 @@
     <ClInclude Include="VertTestDlg.h">
       <Filter>头文件</Filter>
     </ClInclude>
+    <ClInclude Include="TestDlg.h">
+      <Filter>头文件</Filter>
+    </ClInclude>
     <ClInclude Include="SerialPort.h">
       <Filter>头文件</Filter>
     </ClInclude>
@@ -102,6 +105,9 @@
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="VertTestDlg.cpp">
+      <Filter>源文件</Filter>
+    </ClCompile>
+    <ClCompile Include="TestDlg.cpp">
       <Filter>源文件</Filter>
     </ClCompile>
     <ClCompile Include="SerialPort.cpp">

@@ -2,6 +2,7 @@
 // CPage1Dlg 对话框
 #include "Page2Dlg.h"
 #include "VertTestDlg.h"
+#include "TestDlg.h"
 #include "afxwin.h"
 
 #include <fstream>
@@ -34,6 +35,7 @@ protected:
 	virtual BOOL OnInitDialog();							// 建立控件后载入上次保存的固定点
 	CPage2Dlg m_page2;
 	CVertTestDlg m_vertTestDlg;	// 「竖直测试」非模态弹窗（实时显示 R1.VertOut）
+	CTestDlg m_testDlg;			// 「测试界面」非模态弹窗：五个调试按钮集中在这里
 	DECLARE_MESSAGE_MAP()
 public:
 	afx_msg void OnBnClickedButton1();
@@ -65,6 +67,16 @@ private:
 	double CalculateVerti();
 	double CalculateAngleOffset();	// 初始角度：按角度标定方程计算当前偏离角度
 	void FindInitial();
+	// ---- 初始回零闭环：测一次 → 移动 → 复测，|残差| > 容差就再动一次 ----
+	void StartInitSequence(int scope);	// 回零入口：scope 按位 1=角度 2=竖直 4=水平
+	int  m_initScope = 0;			// 本次回零范围
+	int  m_initIterAngle = 0;		// 角度已移动次数
+	int  m_initIterVerti = 0;		// 竖直已移动次数
+	int  m_initIterHori = 0;			// 水平已移动次数
+	DWORD m_initMoveStart = 0;		// 本次移动开始时刻，用于 20s 超时兜底
+	// ---- 角度偏差修正：角度阶段收敛后追加一次绕中心旋转（每次回零最多一次）----
+	bool   m_angleCorrDone = false;	// 本次回零是否已做过偏差修正
+	double m_angleCorrDeg  = 0.0;	// 本次回零使用的偏差角（度，正负与「绕中心旋转」同向）
 	void CalibrateHori();
 	void CalibrateVerti();
 	void CalibrateAngle();			// 角度标定状态机（定时器 5 / 16）
@@ -121,6 +133,13 @@ public:
 	afx_msg void OnEnChangeEditFixedY();	// 固定点 Y 像素坐标（Edit Control）
 	afx_msg void OnBnClickedButtonFixedSet();	// 设置固定点：把编辑框坐标校验后写入 CaliData 并刷新叠加层
 	afx_msg void OnBnClickedButtonInterLine();	// 调试：叠加/取消两交点连线（含固定点垂足与像素距离）
+	afx_msg void OnBnClickedButtonInterAngle();	// 调试：只叠加两交点连线的倾角标注
+	afx_msg void OnBnClickedButtonTestDlg();	// 测试界面：打开集中了五个调试按钮的非模态窗口
+	afx_msg void OnBnClickedButtonAngleCorr();	// 角度偏差修正：启用/取消（默认不启用）
+	// 三个叠加开关的当前状态，供测试界面同步按钮文字
+	bool IsVertLineOverlayOn() const;
+	bool IsInterLineOverlayOn() const;
+	bool IsInterAngleOverlayOn() const;
 	void LoadFixedPointData();			// 启动时读回上次保存的固定点，回填编辑框
 	void SaveFixedPointData(int fx, int fy);	// 覆盖写入 CaliData\fixed_point.txt
 };

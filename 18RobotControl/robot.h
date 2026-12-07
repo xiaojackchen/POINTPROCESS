@@ -111,6 +111,7 @@ public:	// 以下是后来添加的
 		VertiInitMove,	// 竖直回零：移动中
 		HoriInitPrev,	// 水平回零：初始位置
 		HoriInitMove,	// 水平回零：移动中
+		AngleCorrMove,	// 角度偏差修正：初始角度到位后再绕中心旋转一个设定偏差角
 		End
 	};
 	State FindInitialState;	// 回零状态机当前状态（9 个 FindInitial 分支用）
