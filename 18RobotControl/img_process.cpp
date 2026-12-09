@@ -363,15 +363,15 @@ void ImgProcess::preprocessImage(ImgData& data) {
 	//   已有两个交点 -> 以两点连线的中点为垂足、连线方向为法向作垂线，
 	//   把画面分成左右两区，两区各自求 Otsu 阈值后分别二值化。
 		Img_adaptiveThreshold(data.gray, data.binary);
-   if (g_showImageDebug) cv::imshow("OSTU", data.binary); 
+   //if (g_showImageDebug) cv::imshow("OSTU", data.binary); 
 	//cv::threshold(data.gray, data.binary, 0, 255, THRESH_BINARY | THRESH_OTSU);
     // 5.面积阈值处理
     Img_areaThreshold(data.binary, data.binary, 100);
-	//if (g_showImageDebug) cv::imshow("last", data.binary);
+	if (g_showImageDebug) cv::imshow("last", data.binary);
     // 6.开操作
-    Img_open(data.binary, data.binary, 1, 3);
+    //Img_open(data.binary, data.binary, 1, 3);
     // 7.闭操作
-    Img_close(data.binary, data.binary, 10, 5);
+   // Img_close(data.binary, data.binary, 5, 5);
     // 8.细化骨架
     img_thinning zhangSuen;
     zhangSuen.zhangSuenThinning(data.binary, data.skeleton);
@@ -401,17 +401,19 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
 		return;
 	}
 
+	//butterworthHighPassFilter(data.gray, 10.0, 2, true);
+
 	for (int i = 0; i < data.gray.cols; i++)
 	{
 		for (int j = 0; j < data.gray.rows; j++)
 		{
-			if (data.gray.at<uchar>(j, i) < 5)	//原本是7
+			if (data.gray.at<uchar>(j, i) < 7)	//原本是7
 			{
 				data.gray.at<uchar>(j, i) = 0;
 			}
 		}
 	}
-
+	//if (g_showImageDebug) cv::imshow("BW binary", data.gray);
 	// 闭运算
 	//Img_dilate(data.gray, data.gray, 1, 5);
 	//cv::imshow("gray dilate", data.gray);
@@ -425,12 +427,12 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
 	cv::blur(data.gray, data.gray, cv::Size(5, 5));
 	//巴特沃斯高通滤波（D0=30, n=2, useAbs=true → 黑底亮边）
 	// 第 4 个参数想改成保留正负号，把 true 改成 false 即可
-	//butterworthHighPassFilter(data.gray, 30.0, 2, false);
-	//if (g_showImageDebug) cv::imshow("BW binary", data.gray);
+
 
 
     // 4.自适应阈值
     Img_adaptiveThreshold(data.gray, data.binary);
+	if (g_showImageDebug) cv::imshow("ostu", data.binary);
 	//cv::threshold(data.gray, data.binary, 0, 255, THRESH_BINARY | THRESH_OTSU);
 	
 	//double t = cv::threshold(data.gray, data.binary, 0, 255, THRESH_OTSU);
@@ -462,22 +464,25 @@ void ImgProcess::roipreprocessImage(ImgData& data) {
 		cv::threshold(data.gray, data.binary, t*0.8, 255, THRESH_BINARY);
 	}*/
 	//Img_close(data.binary, data.binary, 10, 15);
-	Img_open(data.binary, data.binary, 1, 3);
-	if (g_showImageDebug) cv::imshow("roi binary", data.binary);
+
+	//if (g_showImageDebug) cv::imshow("ostu", data.binary);
 
 
+	//if (g_showImageDebug) cv::imshow("close", data.binary);
     // 5.面积阈值处理
     Img_areaThreshold(data.binary, data.binary, 100);
+	if (g_showImageDebug) cv::imshow("area", data.binary);
+	Img_open(data.binary, data.binary, 2, 3);
 
     // 6.开操作
-    //Img_open(data.binary, data.binary, 1, 3);
+   // 	Img_open(data.binary, data.binary, 1, 3);
  //   // 7.闭操作
- //   Img_close(data.binary, data.binary, 10, 15);
+    //Img_close(data.binary, data.binary, 10, 15);
 	//cv::imshow("gray adaptiveThreshold TULV aera_thresh close", data.binary);
     // 8.细化骨架
     img_thinning zhangSuen;
     zhangSuen.zhangSuenThinning(data.binary, data.skeleton);
-	if (g_showImageDebug) cv::imshow("ZS", data.skeleton);
+	//if (g_showImageDebug) cv::imshow("ZS", data.skeleton);
     data.global_skeleton = cv::Mat::zeros(data.inputcolor.size(), CV_8UC1);
 	
     // Guard: only paste when a valid in-frame ROI exists; otherwise global_skeleton

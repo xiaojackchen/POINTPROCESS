@@ -50,16 +50,15 @@ public:
 	afx_msg void OnBnClickedButton5();
 	CString m_static1;
 
-	// 电机运行时间
-	int m_motorT;
 	BOOL m_bLimitTest;		// 限位测试模式复选框（IDC_CHECK_LIMIT_TEST）状态
-	afx_msg void OnBnClickedButton8();
 private:
 	LARGE_INTEGER m_frequency;   // 计时器频率
-	LARGE_INTEGER m_lastTime4;   // 定时器4的上次触发时间
 
     // 添加函数声明	
 	void StartLineSequence(double distance);
+	// ---- 开始焊接：直线行走，87° 直线检测长度 < 160px 自动停车（定时器 18）----
+	void WeldWalkTick();	// 每个 tick 积分行走距离并做停判
+	void StopWeldWalk();	// 停车：清速度 / 关定时器 / 复位按钮文字
 	bool Hori_Move(double distance, bool enableCamera = false);
 	bool Verti_Move(double distance, bool enableCamera = false);
 	bool SelfRotate(double SetAngle, bool enableCamera = false);
@@ -96,8 +95,10 @@ private:
 	LARGE_INTEGER m_lastTime13;
 	LARGE_INTEGER m_lastTime14;
 	LARGE_INTEGER m_lastTime10;
+	DWORD m_weldLastTick = 0;	// 开始焊接：上一次积分行走距离的时刻(ms)
 public:
 	afx_msg void OnBnClickedButton10();
+	afx_msg void OnBnClickedButtonWeldStart();	// 开始焊接：直线行走，87° 直线长度 < 160px 自动停车
 	afx_msg void OnBnClickedButton9();
 	double selfrotateangle;		//控件IDC_EDIT8 (Edit Control)对应的变量，绕中心旋转角度
 	afx_msg void OnBnClickedButton11();

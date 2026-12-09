@@ -246,9 +246,9 @@ void ImgTask::roiProcess(ImgData& data)
     };
     static const RefineBoxOffset kRefineOffset[2] = {
         // P1：下区域偏交点右侧（cx+5 ~ cx+25）
-        { -20,  10, -150,  -5,    -5,  25,   5, 150 },
+        { -20,  10, -150,  -5,    5,  25,   5, 150 },
         // P2：上区域左侧多留 10px，下区域偏交点左侧（cx-25 ~ cx）
-        { -20,  10, -150,  -5,  -25,  5,   5, 150 },
+        { -20,  10, -150,  -5,  -25,  -5,   5, 150 },
     };
 
     Point2d* targets[2] = { &data.intersection, &data.intersection2 };
@@ -366,7 +366,7 @@ void ImgTask::InterPointUpdate(ImgData& data)
         // 重检后仍然跳变也照常采用（目标快速移动时硬拦会把点卡死在上一帧）
         for (int k = 0; k < 2; ++k) {
             if (isPointValid(pts[k], data.inputcolor) && isPointValid(last[k], data.inputcolor)
-                && norm(pts[k] - last[k]) > 20.0) {
+                && norm(pts[k] - last[k]) > 10.0) {
                 cout << "第" << (k + 1) << "个交点重检后仍跳变: " << norm(pts[k] - last[k]) << " (仍采用)" << endl;
             }
         }

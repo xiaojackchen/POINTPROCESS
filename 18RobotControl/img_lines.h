@@ -54,7 +54,7 @@ public:
         return eq;
     }
 
-    // 寻找接近90°和-65°的直线
+    // 寻找接近90°和-75°的直线
     bool findTargetLines(vector<Vec4i>& long_lines, double angle, Vec4i& line);
     /* 寻找角度接近 angle 的直线（按**角度绝对值**筛选，|角度| 落在 |angle|±5 度内即可，
        正负方向视为同一条），再按“到图像原点的距离”的平均值分成两组
