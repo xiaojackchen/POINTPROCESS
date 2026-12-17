@@ -152,8 +152,8 @@ int img_lines::findTargetLinesByAngle(vector<Vec4i>& long_lines, double angle, v
         c.dist = pointToLineDistance(origin, eq);
         c.len  = norm(Point(c.line[0], c.line[1]) - Point(c.line[2], c.line[3]));
         candidates.push_back(c);
-        cout << "候选直线: " << line_angle << " 度 (|角度| " << line_abs_angle
-             << " 度), 到原点距离 " << c.dist << ", 长度 " << c.len << endl;
+        //cout << "候选直线: " << line_angle << " 度 (|角度| " << line_abs_angle
+        //     << " 度), 到原点距离 " << c.dist << ", 长度 " << c.len << endl;
     }
 
     if (candidates.empty()) {
@@ -398,6 +398,6 @@ void img_lines::RANSAC_fitLine(cv::Mat& src, Vec4f& line) {
     // 输出点数与角度，便于和 Hough 的角度对照排查
     LineEquation fitted = fitLineToEquation(line);
     const double deg = fitted.is_vertical ? 90.0 : atan(fitted.a) * 180.0 / CV_PI;
-    cout << "RANSAC_fitLine: 点数 " << points.size() << " (过滤后 "
-         << filtered_points.size() << "), 拟合角度 " << deg << " 度" << endl;
+   /* cout << "RANSAC_fitLine: 点数 " << points.size() << " (过滤后 "
+         << filtered_points.size() << "), 拟合角度 " << deg << " 度" << endl;*/
 }

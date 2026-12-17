@@ -59,6 +59,9 @@ private:
 	// ---- 开始焊接：直线行走，87° 直线检测长度 < 160px 自动停车（定时器 18）----
 	void WeldWalkTick();	// 每个 tick 积分行走距离并做停判
 	void StopWeldWalk();	// 停车：清速度 / 关定时器 / 复位按钮文字
+	// ---- 模拟焊接：用视频文件跑 87° 直线识别，不驱动任何电机（定时器 19）----
+	void WeldSimTick();		// 每个 tick 比较 87° 直线长度与首 5 帧最小值
+	void StopWeldSim(bool reached);	// 停止模拟焊接与视频回放
 	bool Hori_Move(double distance, bool enableCamera = false);
 	bool Verti_Move(double distance, bool enableCamera = false);
 	bool SelfRotate(double SetAngle, bool enableCamera = false);
@@ -99,6 +102,8 @@ private:
 public:
 	afx_msg void OnBnClickedButton10();
 	afx_msg void OnBnClickedButtonWeldStart();	// 开始焊接：直线行走，87° 直线长度 < 160px 自动停车
+	afx_msg void OnBnClickedButtonWeldSim();	// 模拟焊接：回放视频检测 87° 直线，到流水孔附近停视频（不控小车）
+	afx_msg void OnBnClickedButtonRecord();		// 录制视频：按一下开始、再按一下结束（文件写到 exe 目录 = Debug）
 	afx_msg void OnBnClickedButton9();
 	double selfrotateangle;		//控件IDC_EDIT8 (Edit Control)对应的变量，绕中心旋转角度
 	afx_msg void OnBnClickedButton11();
@@ -135,12 +140,17 @@ public:
 	afx_msg void OnBnClickedButtonFixedSet();	// 设置固定点：把编辑框坐标校验后写入 CaliData 并刷新叠加层
 	afx_msg void OnBnClickedButtonInterLine();	// 调试：叠加/取消两交点连线（含固定点垂足与像素距离）
 	afx_msg void OnBnClickedButtonInterAngle();	// 调试：只叠加两交点连线的倾角标注
-	afx_msg void OnBnClickedButtonTestDlg();	// 测试界面：打开集中了五个调试按钮的非模态窗口
+	afx_msg void OnBnClickedButtonTestDlg();	// 测试界面：打开集中了六个调试按钮的非模态窗口
 	afx_msg void OnBnClickedButtonAngleCorr();	// 角度偏差修正：启用/取消（默认不启用）
 	// 三个叠加开关的当前状态，供测试界面同步按钮文字
 	bool IsVertLineOverlayOn() const;
 	bool IsInterLineOverlayOn() const;
 	bool IsInterAngleOverlayOn() const;
+	// 实时取本帧 87° 沿直线向上的长度（口径与「开始焊接」的停判完全相同：
+	// 同方向 ±3 度聚合 + 端点连接 + 从交点量到上端点），测试界面用
+	// seqOut 带出结果序号：序号不再变化说明画面没在更新，别把冻结值当成实时值
+	// 返回 false = 本帧没测到（没有 87° 直线，或画面从没跑起来过）
+	bool GetVert87LenNow(double& len, long long* seqOut = nullptr) const;
 	void LoadFixedPointData();			// 启动时读回上次保存的固定点，回填编辑框
 	void SaveFixedPointData(int fx, int fy);	// 覆盖写入 CaliData\fixed_point.txt
 };

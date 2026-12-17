@@ -50,6 +50,13 @@ public:
     cv::Point2d lastIntersection, lastIntersection2;
     Vec4f upper_line, lower_line;
     cv::Point2d intersection;
+    // 本帧 Hough 求出的两个交点备份（findHoughIntersections 每次都刷新）：
+    // roiProcess 里精修结果覆盖 intersection / intersection2 之前先存一份，
+    // 精修点相对上一帧跳变时拿它做第二次判断，还是跳变才退到全图 Hough
+    cv::Point2d hough_intersection, hough_intersection2;
+    // 本帧是否已经做过全图 Hough 重检（HoughRedetect 置位，clear() 每帧清零）：
+    // 避免 roiProcess 退过全图之后 InterPointUpdate 又白跑一次整图预处理 + Hough
+    bool hough_redetected = false;
     vector<Vec4i> long_lines;
     // img_roi.h的成员变量
     cv::Mat upper_mask, lower_mask;

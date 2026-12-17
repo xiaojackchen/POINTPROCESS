@@ -73,9 +73,9 @@ public:
     template<typename T>
     bool calculateIntersectionHough(T& vertical_line, T& incline_line, Point2d& intersection, LineEquation& lineEquation_vertical, LineEquation& lineEquation_incline) {
         lineEquation_vertical = getLineEquation(vertical_line);
-        cout << "vertical_line: " << lineEquation_vertical.a << "x + " << lineEquation_vertical.b << endl;
+        //cout << "vertical_line: " << lineEquation_vertical.a << "x + " << lineEquation_vertical.b << endl;
         lineEquation_incline = getLineEquation(incline_line);
-        cout << "incline_line: " << lineEquation_incline.a << "x + " << lineEquation_incline.b << endl;
+        //cout << "incline_line: " << lineEquation_incline.a << "x + " << lineEquation_incline.b << endl;
         // 处理两垂直线情况
         if (lineEquation_vertical.is_vertical && lineEquation_incline.is_vertical) {
             return false; // 平行不相交

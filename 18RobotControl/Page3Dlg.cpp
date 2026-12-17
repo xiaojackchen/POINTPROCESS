@@ -87,6 +87,8 @@ IMPLEMENT_DYNAMIC(CPage3Dlg, CDialogEx)
 CPage3Dlg::CPage3Dlg(CWnd* pParent /*=NULL*/)
 	: CDialogEx(IDD_DIALOG1, pParent)
 	, m_liveOn(FALSE)
+	, m_show87(FALSE)
+	, m_lnValid(FALSE)
 	, m_noDataTicks(0)
 	, m_offX(0)
 	, m_offY(0)
@@ -110,12 +112,14 @@ void CPage3Dlg::DoDataExchange(CDataExchange* pDX)
 
 BEGIN_MESSAGE_MAP(CPage3Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BTN_LIVE_PROC, &CPage3Dlg::OnBnClickedButtonLiveProc)
+	ON_BN_CLICKED(IDC_BTN_SHOW_87LINE, &CPage3Dlg::OnBnClickedButtonShow87)
 	ON_WM_TIMER()
 	ON_WM_DESTROY()
 	ON_WM_SIZE()
 	ON_WM_LBUTTONDOWN()
 	ON_WM_LBUTTONUP()
 	ON_WM_MOUSEMOVE()
+	ON_BN_CLICKED(IDC_BTN_SHOW_87LINE, &CPage3Dlg::OnBnClickedBtnShow87line)
 END_MESSAGE_MAP()
 
 
@@ -126,6 +130,9 @@ BOOL CPage3Dlg::OnInitDialog()
 	CDialogEx::OnInitDialog();
 
 	m_liveOn = FALSE;
+	m_show87 = FALSE;
+	m_lnValid = FALSE;
+	m_lnA = m_lnB = cv::Point2d(0.0, 0.0);
 	m_noDataTicks = 0;
 	m_view.release();
 	m_offX = m_offY = 0;
@@ -201,6 +208,22 @@ void CPage3Dlg::SyncButtonText()
 {
 	SetDlgItemText(IDC_BTN_LIVE_PROC,
 		m_liveOn ? _T("停止图像处理") : _T("实时图像处理"));
+	SetDlgItemText(IDC_BTN_SHOW_87LINE,
+		m_show87 ? _T("隐藏87度直线") : _T("显示87度直线"));
+}
+
+// 「显示87度直线」：只切换叠加开关，不动任何检测结果。
+// 直线是图像处理线程每帧用「开始焊接」那套聚合算法算出来放进结果槽的，这里只负责画。
+void CPage3Dlg::OnBnClickedButtonShow87()
+{
+	m_show87 = m_show87 ? FALSE : TRUE;
+	SyncButtonText();
+
+	// 打开时顺手取一次最新的线，不必等下一拍；画面没在跑时取不到，保持「未检出」
+	if (m_show87)
+		m_lnValid = LiveProc_Get87Line(m_lnA, m_lnB);
+
+	DrawCurrentView();
 }
 
 void CPage3Dlg::OnBnClickedButtonLiveProc()
@@ -327,7 +350,21 @@ void CPage3Dlg::DrawCurrentView()
 	m_offX = ClampOff(m_offX, rcPic.Width(), m_view.cols);
 	m_offY = ClampOff(m_offY, rcPic.Height(), m_view.rows);
 
-	BlitMat1To1(pPic, m_view, m_offX, m_offY);
+	// 87° 直线：开关打开且本帧有这条线时，先在一片副本上画绿线再贴出去，
+	// 原图 m_view 不动 —— 关掉开关能立刻回到干净骨架，不必等下一帧。
+	const cv::Mat* pSrc = &m_view;
+	cv::Mat withLine;
+	if (m_show87 && m_lnValid && m_view.channels() == 3 && cv::norm(m_lnA - m_lnB) > 1.0)
+	{
+		withLine = m_view.clone();
+		const cv::Point pa(cvRound(m_lnA.x), cvRound(m_lnA.y));
+		const cv::Point pb(cvRound(m_lnB.x), cvRound(m_lnB.y));
+		cv::line(withLine, pa, pb, cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
+		cv::circle(withLine, pa, 3, cv::Scalar(0, 255, 0), -1, cv::LINE_AA);
+		cv::circle(withLine, pb, 3, cv::Scalar(0, 255, 0), -1, cv::LINE_AA);
+		pSrc = &withLine;
+	}
+	BlitMat1To1(pPic, *pSrc, m_offX, m_offY);
 }
 
 void CPage3Dlg::RefreshLiveView()
@@ -344,6 +381,8 @@ void CPage3Dlg::RefreshLiveView()
 	if (LiveProc_TakeView(view, roi, rw, rh, lines))
 	{
 		m_noDataTicks = 0;
+		// 本帧聚合出的 87° 直线（与「开始焊接」停判同一条），开关打开时叠成绿线
+		m_lnValid = LiveProc_Get87Line(m_lnA, m_lnB);
 
 		// 尺寸变了（换视频源 / 重新锁定 ROI）就重排控件并重新居中，否则沿用原来的偏移
 		const bool sizeChanged = (m_view.empty() || m_view.cols != view.cols || m_view.rows != view.rows);
@@ -375,6 +414,9 @@ void CPage3Dlg::RefreshLiveView()
 				_T("图比控件大时按住左键拖动"),
 				m_view.cols, m_view.rows, rw, rh, lines);
 		}
+		if (m_show87)
+			info += m_lnValid ? _T("\r\n87度直线：已叠加(绿)")
+			                : _T("\r\n87度直线：本帧未检出");
 		SetDlgItemText(IDC_LIVE_INFO, info);
 		return;
 	}
@@ -385,4 +427,10 @@ void CPage3Dlg::RefreshLiveView()
 		SetDlgItemText(IDC_LIVE_INFO,
 			_T("没有新的处理结果：\r\n确认图像预览在跑（加载图像/视频、开启通信）\r\n且本帧已检出两个交点（ROI 才会锁定）"));
 	}
+}
+
+
+void CPage3Dlg::OnBnClickedBtnShow87line()
+{
+	// TODO: 在此添加控件通知处理程序代码
 }

@@ -20,11 +20,15 @@ public:
 	// 自适应阈值处理
 	void Img_adaptiveThreshold(cv::Mat& src, cv::Mat& dst);
 
-	// 双区域（左右分侧）Otsu 阈值：
-	//   p1/p2 为首帧检测到的两个交点，取连线中点作 P1P2 的垂线，把 ROI 分成左右两侧，
-	//   两侧各自统计直方图求 Otsu 阈值，再按像素所在侧分别二值化；ROI 外保持黑色。
-	//   p1/p2 无效或两点重合时退化为整个 ROI 的全局 Otsu。
+		// 四区域 Otsu 阈值（交点 + 可调边界分区）：
+	//   每个交点各出一条「上区域」和「下区域」：上区域顶边固定为 ROI 顶部、下沿可调；
+	//   下区域底边固定为 ROI 底部、上沿可调（偏移相对交点 y，p1/p2 × 上/下 = 4 块）。
+	//   四块各统计直方图求 Otsu 阈值，再按像素所在块分别二值化；框外像素用整个 ROI 的
+	//   全局 Otsu 阈值，ROI 外保持黑色。p1/p2 都无效时退化为整个 ROI 的全局 Otsu。
 	//   roi 默认空 Rect = 整幅图；offset 为阈值偏移（等价于 adaptiveThreshold 的 C，越大前景越少）
+	//   四块框建好后先做一次方向性增强：以两个交点为起点，各沿自己的两条方向滑动
+	//   （P1 的 -87° 朝上、75° 朝下；P2 的 87° 朝上、-75° 朝下，共 4 条射线；1×5 横向窗口内高于均值的像素置 255），
+	//   然后再统计直方图求 Otsu —— 阈值基于增强后的灰度。开关见 .cpp 顶部 kEnableDirMeanEnhance。
 	void Img_localOtsu(cv::Mat& src, cv::Mat& dst,
 	                   const cv::Point2d& p1, const cv::Point2d& p2,
 	                   double offset = 0.0, const cv::Rect& roi = cv::Rect());
@@ -34,7 +38,7 @@ public:
 
     // 开运算
     void Img_open(cv::Mat& src, cv::Mat& src_both, int count, int size);
-
+	void Img_Gamma(cv::Mat& img);
     // 闭运算
     void Img_close(cv::Mat& src, cv::Mat& src_both, int count, int size);
 

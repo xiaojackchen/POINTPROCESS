@@ -40,11 +40,11 @@ bool img_roi::createRoiMasks(cv::Mat& inputImg, cv::Mat& gobal_skeleton,
         return false;
     }
     //输出调整后的边界值
-    cout << "调整后的边界值: \n"
+   /* cout << "调整后的边界值: \n"
         << "上部分区域: y范围 [" << y_upper_start << ", " << y_upper_end << "]\n"
         << "下部分区域: y范围 [" << y_lower_start << ", " << y_lower_end << "]\n"
         << "上部分区域: x范围: [" << x_upper_start << ", " << x_upper_end << "]\n"
-        << "下部分区域: x范围: [" << x_lower_start << ", " << x_lower_end << "]\n" << endl;
+        << "下部分区域: x范围: [" << x_lower_start << ", " << x_lower_end << "]\n" << endl;*/
 
 
     // 初始化掩码矩阵

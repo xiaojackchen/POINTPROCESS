@@ -10,6 +10,10 @@ using namespace std;
 
 particlefilter tracker;
 
+// 交点帧间跳变阈值（像素）：精修点与上一帧交点、ROI 区 Hough 交点与上一帧交点、
+// InterPointUpdate 里的兜底判断都用这一个，口径保持一致
+static const double kPointJumpMax = 10.0;
+
 // 重置视频处理状态：重新加载视频时从第一帧开始
 void ImgTask::Reset()
 {
@@ -54,6 +58,11 @@ bool ImgTask::findHoughIntersections(ImgData& data)
         pair2 = lines.calculateIntersectionHough(data.inclined_line2, data.vertical_line2,
             data.intersection2, data.lineEquation_vertical2, data.lineEquation_incline2);
     }
+
+    // 备份本帧 Hough 交点：roiProcess 的精修会用拟合结果覆盖 intersection / intersection2，
+    // 备份留着做「精修跳变 -> 比 ROI 区 Hough -> 还跳才退全图 Hough」这条判断链
+    data.hough_intersection = data.intersection;
+    data.hough_intersection2 = data.intersection2;
 
     return pair1 || pair2;
 }
@@ -161,6 +170,7 @@ bool ImgTask::HoughRedetect(ImgData& data)
     }
     img_lines lines;
     ImgProcess process;
+    data.hough_redetected = true;             // 本帧已经跑过全图重检，InterPointUpdate 不必再跑一次
     process.preprocessImage(data);            // 整图预处理，忽略 ROI 锁定
     data.global_skeleton = data.skeleton;     // 整图骨架，覆盖锁定的 ROI 骨架
     lines.detectLongLines(data.global_skeleton, data.inputcolor, data.long_lines, 30, 30, 100);
@@ -187,6 +197,8 @@ static bool fitLineAngleDeg(const Vec4f& line, double& deg)
 
 // 后续帧：按上一帧两个交点算出的 ROI 做局部预处理，再对两个交点分别做 RANSAC 精修
 // 精修失败的那个点保留 Hough 结果，交给 InterPointUpdate 决定是否回退
+// 精修成功也要过一道跳变检查（阈值 kPointJumpMax）：
+//   精修点离上一帧交点太远 -> 看 ROI 区 Hough 交点 -> 它不跳就退 ROI Hough -> 它也跳才退全图 Hough
 void ImgTask::roiProcess(ImgData& data)
 {
     img_roi roi;
@@ -236,6 +248,12 @@ void ImgTask::roiProcess(ImgData& data)
     findHoughIntersections(data);   // 先拿到本帧两个 Hough 交点，精修失败时就沿用它
     fillFinalLinesFromHough(data);  // 先按 Hough 填, 精修成功的点下面再覆盖
 
+    // 精修结果覆盖 data.intersection / intersection2 之前，先把 ROI 区 Hough 交点留一份备份
+    // （findHoughIntersections 已写进 data.hough_intersection / hough_intersection2）。
+    // 判断链：精修点跳变 -> 比 ROI 区 Hough 交点 -> 它也跳才退到全图 Hough
+    const Point2d hough_bak[2] = { data.hough_intersection, data.hough_intersection2 };
+    bool need_global[2] = { false, false };   // 需要退到全图 Hough 的点
+
     // 精修框偏移量（相对交点 P1 / P2，单位像素）：两个点分开设计，各自独立可调。
     //   上区域：y 向上 up_y0 ~ up_y1，x 方向 up_x0 ~ up_x1
     //   下区域：y 向下 lo_y0 ~ lo_y1，x 方向 lo_x0 ~ lo_x1
@@ -246,7 +264,7 @@ void ImgTask::roiProcess(ImgData& data)
     };
     static const RefineBoxOffset kRefineOffset[2] = {
         // P1：下区域偏交点右侧（cx+5 ~ cx+25）
-        { -20,  10, -150,  -5,    5,  25,   5, 150 },
+        { -10, 20, -150,  -5,    5,  25,   5, 150 },
         // P2：上区域左侧多留 10px，下区域偏交点左侧（cx-25 ~ cx）
         { -20,  10, -150,  -5,  -25,  -5,   5, 150 },
     };
@@ -318,6 +336,35 @@ void ImgTask::roiProcess(ImgData& data)
             cout << "第" << (k + 1) << "个交点: 拟合失败, 沿用 Hough 结果" << endl;
             continue;
         }
+        // 精修结果跳变检查：精修点应该落在上一帧交点附近（精修框就是以它为圆心建的）。
+        // 跳得远说明框里串进了别的线、拟合斜率跑偏，这时先看 ROI 区 Hough 交点：
+        //   它没跳 -> 判定是精修跑偏，退 ROI 区 Hough 交点；
+        //   它也跳 -> 判定是真跳变/真位移，标记下来，循环结束后做一次全图 Hough 重检。
+        const double refine_jump = norm(refined - center);
+        if (refine_jump > kPointJumpMax) {
+            const bool hough_ok = isPointValid(hough_bak[k], data.inputcolor);
+            const double hough_jump = hough_ok ? norm(hough_bak[k] - center) : 0.0;
+            if (hough_ok && hough_jump <= kPointJumpMax) {
+                cout << "第" << (k + 1) << "个交点: 精修跳变 " << refine_jump
+                     << " > " << kPointJumpMax << ", 改用 ROI 区 Hough 交点 (它只偏 "
+                     << hough_jump << ")" << endl;
+                // 不清 targets[k]：它还是 Hough 交点；直线也保持 fillFinalLinesFromHough
+                // 填的那一套，拟合出的两条线不画、不采用
+                continue;
+            }
+            if (!use_roi) {
+                // ROI 没锁定时本帧 Hough 本来就是全图结果，不必再花一次整图预处理重检
+                cout << "第" << (k + 1) << "个交点: 精修跳变 " << refine_jump
+                     << " > " << kPointJumpMax << ", 本帧 Hough 已是全图结果, 直接沿用它" << endl;
+                continue;
+            }
+            cout << "第" << (k + 1) << "个交点: 精修跳变 " << refine_jump
+                 << " > " << kPointJumpMax << ", ROI 区 Hough 交点"
+                 << (hough_ok ? "同样跳变" : "未检出") << ", 改用全图 Hough" << endl;
+            need_global[k] = true;
+            continue;
+        }
+
         vector<Point2d> dummy;   // 可视化只画图，不写进 current_interPoint
         lines.drawFitlinePoint(data.inputcolor, refined, data.upper_line, data.lower_line, dummy);
         *targets[k] = refined;
@@ -331,10 +378,37 @@ void ImgTask::roiProcess(ImgData& data)
         cout << "第" << (k + 1) << "个交点: 精修 (" << refined.x << ", " << refined.y
              << "), 上 " << up_deg << " 度 / 下 " << lo_deg << " 度" << endl;
     }
+
+    // 精修和 ROI 区 Hough 都跳变的点：统一做一次全图 Hough 重检再取结果。
+    // HoughRedetect 会把两个交点和两套直线整体覆盖，所以先把本帧已经算好的结果扣下来，
+    // 重检之后只把「需要退全图」的那个点换成全图结果，另一个点原样放回，免得被顺手顶掉。
+    if (need_global[0] || need_global[1]) {
+        const Point2d keep_pt[2] = { data.intersection, data.intersection2 };
+        const vector<Vec4f> keep_lines[2] = { data.final_lines1, data.final_lines2 };
+
+        cout << "交点跳变且 ROI 区 Hough 同样跳变, 改用全图 Hough 重新检测" << endl;
+        HoughRedetect(data);
+
+        const Point2d glob_pt[2] = { data.intersection, data.intersection2 };
+        const vector<Vec4f> glob_lines[2] = { data.final_lines1, data.final_lines2 };
+
+        data.intersection  = need_global[0] ? glob_pt[0] : keep_pt[0];
+        data.intersection2 = need_global[1] ? glob_pt[1] : keep_pt[1];
+        data.final_lines1  = need_global[0] ? glob_lines[0] : keep_lines[0];
+        data.final_lines2  = need_global[1] ? glob_lines[1] : keep_lines[1];
+
+        for (int k = 0; k < 2; ++k) {
+            if (need_global[k] && isPointValid(glob_pt[k], data.inputcolor)) {
+                cout << "第" << (k + 1) << "个交点: 采用全图 Hough (" << glob_pt[k].x
+                     << ", " << glob_pt[k].y << ")" << endl;
+            }
+        }
+    }
 }
 
-// 两个交点各自检查：越界或 norm>20 跳变时先做一次全图 Hough 重检，仍无效就回退该点上一帧的值
-// 原单点版本的判断（越界 / norm>20 / 兜底 / 回退上一帧），改成对两个点各做一遍；兜底改为不受 ROI 限制的全图重检
+// 两个交点各自检查：越界或跳变超过 kPointJumpMax 时先做一次全图 Hough 重检，仍无效就回退该点上一帧的值
+// 原单点版本的判断（越界 / 跳变 / 兜底 / 回退上一帧），改成对两个点各做一遍；兜底改为不受 ROI 限制的全图重检
+// roiProcess 本帧已经退过全图 Hough 时，这里不再重复重检（见 data.hough_redetected）
 void ImgTask::InterPointUpdate(ImgData& data)
 {
     if (data.inputcolor.empty()) {
@@ -351,13 +425,19 @@ void ImgTask::InterPointUpdate(ImgData& data)
             cout << "第" << (k + 1) << "个交点: 越界或未检出" << endl;
             need_hough = true;
         }
-        else if (isPointValid(last[k], data.inputcolor) && norm(pts[k] - last[k]) > 10.0) {
+        else if (isPointValid(last[k], data.inputcolor) && norm(pts[k] - last[k]) > kPointJumpMax) {
             cout << "第" << (k + 1) << "个交点跳变过大: " << norm(pts[k] - last[k]) << endl;
             need_hough = true;
         }
     }
 
     // 2. 跳变/越界：全图 Hough 重新检测一次（不看 ROI，避免重检被条带限制住）
+    //    roiProcess 里已经因为「精修和 ROI 区 Hough 都跳变」退过一次全图 Hough 的话，
+    //    这里不再重复：同一帧同一张图结果一样，白跑一次整图预处理 + Hough
+    if (need_hough && data.hough_redetected) {
+        cout << "本帧已做过全图 Hough 重检, 不再重复" << endl;
+        need_hough = false;
+    }
     if (need_hough) {
         cout << "交点跳变/越界, 改用全图 Hough 重新检测" << endl;
         HoughRedetect(data);
@@ -366,7 +446,7 @@ void ImgTask::InterPointUpdate(ImgData& data)
         // 重检后仍然跳变也照常采用（目标快速移动时硬拦会把点卡死在上一帧）
         for (int k = 0; k < 2; ++k) {
             if (isPointValid(pts[k], data.inputcolor) && isPointValid(last[k], data.inputcolor)
-                && norm(pts[k] - last[k]) > 10.0) {
+                && norm(pts[k] - last[k]) > kPointJumpMax) {
                 cout << "第" << (k + 1) << "个交点重检后仍跳变: " << norm(pts[k] - last[k]) << " (仍采用)" << endl;
             }
         }

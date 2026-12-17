@@ -59,6 +59,9 @@ void ImgData::clear(){
     upper_line = cv::Vec4f();
     lower_line = cv::Vec4f();
     intersection = cv::Point2d();
+    hough_intersection = cv::Point2d();
+    hough_intersection2 = cv::Point2d();
+    hough_redetected = false;
     long_lines.clear();
     upper_mask = cv::Mat();
     lower_mask = cv::Mat();

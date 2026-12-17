@@ -100,6 +100,100 @@ static std::atomic<bool>       g_captureOpenTried(false);	// ²É¼¯Ïß³ÌÊÇ·ñ³¢ÊÔ¹ı 
 static std::atomic<bool>       g_captureOpenOk(false);		// cap.open ÊÇ·ñ³É¹¦£¨Ê§°ÜÒ»°ãÊÇÏà»ú±»Õ¼ÓÃ£©
 static int                     g_caliWaitRetry = 0;			// ±ê¶¨µÈ´ı²É¼¯¾ÍĞ÷µÄÖØÊÔ¼ÆÊı
 
+// ============================================================================
+// Â¼ÖÆÊÓÆµ£¨°´Å¥¿ª¹Ø£º°´Ò»ÏÂ¿ªÊ¼¡¢ÔÙ°´Ò»ÏÂ½áÊø£»ÎÄ¼şĞ´µ½ exe ËùÔÚÄ¿Â¼ = Debug\£©
+// Ğ´Ö¡ÓÉÁ½´¦µ÷ÓÃ£º²É¼¯Ïß³Ì£¨ÉãÏñÍ·£¬°´ÕæÊµÖ¡ÂÊÖğÖ¡Ğ´£©ºÍ¶¨Ê±Æ÷ 14£¨ÊÓÆµ»Ø·Å£©¡£
+// writer ÓÉ g_recLock ±£»¤ ¡ª¡ª Á½´¦¿ÉÄÜÍ¬Ê±µ½£¬Í¬Ò»Ê±¿ÌÖ»ÔÊĞíÒ»¸öÔÚĞ´¡£
+// ============================================================================
+static std::mutex             g_recLock;			// ±£»¤ g_recWriter / g_recPath / g_recW/H
+static cv::VideoWriter        g_recWriter;			// Â¼ÏñĞ´ÈëÆ÷£¨Ê×Ö¡µ½´ïÊ±²Å´ò¿ª£©
+static std::atomic<bool>      g_recOn(false);		// ÊÇ·ñÕıÔÚÂ¼ÖÆ
+static std::atomic<long long> g_recFrames(0);		// ÒÑĞ´ÈëÖ¡Êı
+static CString                g_recPath;			// µ±Ç°Â¼ÏñÎÄ¼şÈ«Â·¾¶
+static int                    g_recW = 0;			// ÒÑ´ò¿ªĞ´ÈëÆ÷µÄ³ß´ç£¨ÓÉÊ×Ö¡¾ö¶¨£©
+static int                    g_recH = 0;
+static double                 g_recFps = 25.0;		// Ğ´ÈëÖ¡ÂÊ£ºÉãÏñÍ·ÓÃÊµ²âÖ¡ÂÊ£¬»Ø·ÅÓÃ²¥·Å½Ú×à
+static DWORD                  g_recStart = 0;		// ¿ªÊ¼Ê±¿Ì£¬ÓÃÓÚÏÔÊ¾ÒÑÂ¼ÃëÊı
+static bool                   g_recSizeWarned = false;	// ÖĞÍ¾³ß´ç±ä»¯Ö»ÌáÊ¾Ò»´Î
+
+// exe ËùÔÚÄ¿Â¼£¨Ä©Î²´ø·´Ğ±¸Ü£©¡£VS Àï´Ó Debug ÏÂÆô¶¯£¬Â¼Ïñ¾ÍÂäÔÚ Debug ÎÄ¼ş¼ĞÀï¡£
+static CString GetExeDir()
+{
+	TCHAR path[MAX_PATH] = { 0 };
+	CString dir;
+	if (::GetModuleFileName(NULL, path, MAX_PATH) > 0)
+	{
+		dir = path;
+		const int pos = dir.ReverseFind(_T('\\'));
+		if (pos >= 0) dir = dir.Left(pos + 1);
+	}
+	return dir;
+}
+
+// °ÑÒ»Ö¡Ğ´½øÂ¼ÏñÎÄ¼ş¡£Ã»¿ªÂ¼ÏñÁ¢¼´·µ»Ø£¨²É¼¯Ïß³ÌÃ¿Ö¡¶¼»áµ÷Ò»´Î£¬±ØĞë¹»¿ì£©¡£
+static void WriteRecordFrame(const cv::Mat& frame)
+{
+	if (!g_recOn.load(std::memory_order_relaxed) || frame.empty())
+		return;
+
+	// MJPG ±àÂë°´Å¼Êı¿í¸ß×îÎÈ£ºÆæÊıÁĞ/ĞĞÏÈ²Ãµô 1 ÏñËØ£¨²»Ó°ÏìÅĞ¶Á£©
+	cv::Mat src = frame;
+	if (((src.cols | src.rows) & 1) != 0)
+	{
+		const int w = src.cols & ~1;
+		const int h = src.rows & ~1;
+		if (w <= 0 || h <= 0) return;
+		src = src(cv::Rect(0, 0, w, h));
+	}
+
+	cv::Mat bgr;
+	if (src.channels() == 1)
+		cv::cvtColor(src, bgr, cv::COLOR_GRAY2BGR);
+	else if (src.channels() == 4)
+		cv::cvtColor(src, bgr, cv::COLOR_BGRA2BGR);
+	else
+		bgr = src;
+
+	std::lock_guard<std::mutex> lk(g_recLock);
+	if (!g_recOn.load(std::memory_order_relaxed))	// µÈËøÆÚ¼ä±»µãÁË¡¸Í£Ö¹Â¼ÖÆ¡¹
+		return;
+
+	if (!g_recWriter.isOpened())
+	{
+		CStringA pathA(g_recPath);
+		const std::string path(pathA.GetString());
+		g_recW = bgr.cols;
+		g_recH = bgr.rows;
+		g_recWriter.open(path, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'),
+		                 g_recFps, cv::Size(g_recW, g_recH));
+		if (g_recWriter.isOpened())
+			g_recWriter.set(cv::VIDEOWRITER_PROP_QUALITY, 100);
+		if (!g_recWriter.isOpened())
+		{
+			std::cout << "Â¼Ïñ: ´ò¿ªĞ´ÈëÆ÷Ê§°Ü " << path << std::endl;
+			g_recOn.store(false);
+			return;
+		}
+		std::cout << "Â¼Ïñ¿ªÊ¼: " << path << "  " << g_recW << "x" << g_recH
+		          << "  " << g_recFps << "fps" << std::endl;
+	}
+
+	if (bgr.cols != g_recW || bgr.rows != g_recH)
+	{
+		// Â¼ÖÆÖĞÍ¾»»ÁËÊÓÆµÔ´µ¼ÖÂ·Ö±æÂÊ±äÁË£ºÍ¬ÃûÎÄ¼şÖØ¿ª»áÇåµôÒÑÂ¼ÄÚÈİ£¬ËùÒÔÖ»Ìø¹ı²¢ÌáÊ¾Ò»´Î
+		if (!g_recSizeWarned)
+		{
+			g_recSizeWarned = true;
+			std::cout << "Â¼Ïñ: Ö¡³ß´ç " << bgr.cols << "x" << bgr.rows << " ÓëÎÄ¼ş "
+			          << g_recW << "x" << g_recH << " ²»Ò»ÖÂ£¬Óë¸Ã³ß´ç²»·ûµÄÖ¡ÒÑÌø¹ı" << std::endl;
+		}
+		return;
+	}
+
+	g_recWriter.write(bgr);
+	g_recFrames.fetch_add(1, std::memory_order_relaxed);
+}
+
 // ²É¼¯Ïß³Ì£ºÈ«³ÌĞòÎ¨Ò»µ÷ÓÃ cap.read µÄµØ·½
 static void CaptureThreadProc()
 {
@@ -128,13 +222,16 @@ static void CaptureThreadProc()
 		if (ok)
 		{
 			const DWORD now = GetTickCount();
-			std::lock_guard<std::mutex> lk(g_frameLock);
-			g_latestFrame = f;							// Ç³¿½±´£¬´ú¼Û O(1)
-			if (now - lastTick >= g_seqMinIntervalMs)	// Ö»Í³¼ÆÕæÕıµÄĞÂ»­Ãæ
 			{
-				g_frameSeq.fetch_add(1, std::memory_order_release);
-				lastTick = now;
+				std::lock_guard<std::mutex> lk(g_frameLock);
+				g_latestFrame = f;							// Ç³¿½±´£¬´ú¼Û O(1)
+				if (now - lastTick >= g_seqMinIntervalMs)	// Ö»Í³¼ÆÕæÕıµÄĞÂ»­Ãæ
+				{
+					g_frameSeq.fetch_add(1, std::memory_order_release);
+					lastTick = now;
+				}
 			}
+			WriteRecordFrame(f);	// Â¼Ïñ£º°´Ïà»úÕæÊµÖ¡ÂÊÖğÖ¡Ğ´Èë£¨Ã»¿ªÂ¼ÏñÊ±Á¢¼´·µ»Ø£©
 		}
 		Sleep(1);
 	}
@@ -297,12 +394,16 @@ static std::atomic<long long> g_procDropCount(0);		// ±»¸²¸Ç¶ªÆúµÄÖ¡Êı£¨µ÷ÊÔÓÃ£©
 
 static std::mutex             g_procResultLock;
 static cv::Mat                g_procDisplay;			// ÒÑµşºÃ ROI / P1 / P2 µÄÏÔÊ¾Í¼
+static cv::Mat                g_procSkel;			// ¡¾ÒÑÍ£ÓÃ¡¿Ô­ÓÃÓÚº¸½ÓÖĞ´æµµ¡¸Ğ¡ÓÚÊ× 5 Ö¡±ê×¼¡¹µÄ¹Ç¼ÜÍ¼£¬²É¼¯/±£´æÒÑ×¢ÊÍ£¬ÏÖ²»ÔÙĞ´Èë
 static cv::Point2d            g_procP1(0, 0);
 static cv::Point2d            g_procP2(0, 0);
 static double                 g_procX75 = 0.0;		// 75 ¶ÈÖ±ÏßÓë y=480 µÄ½»µã x£¨ÊúÖ±±ê¶¨/ÊúÖ±³õÊ¼£©
 static bool                   g_procX75Valid = false;
 static double                 g_procVertLen = 0.0;		// ±¾Ö¡ 87¡ã ½ü´¹Ö±ÏßµÄ¼ì²â³¤¶È(px)£¬¸ø¡¸¿ªÊ¼º¸½Ó¡¹Í£ÅĞÓÃ
 static bool                   g_procVertLenValid = false;	// false = ±¾Ö¡Ã»¼ìµ½ 87¡ã Ö±Ïß
+static cv::Point2d            g_proc87A(0.0, 0.0);	// ±¾Ö¡¾ÛºÏ³öµÄ 87¡ã Ö±Ïß£º¶Ëµã A£¨È«Ö¡ÏñËØ×ø±ê£©
+static cv::Point2d            g_proc87B(0.0, 0.0);	// ±¾Ö¡¾ÛºÏ³öµÄ 87¡ã Ö±Ïß£º¶Ëµã B
+static bool                   g_proc87Valid = false;	// false = ±¾Ö¡Ã»¾ÛºÏ³ö 87¡ã Ö±Ïß
 static long long              g_procResultSeq = 0;		// Ã¿³öÒ»¸ö½á¹û +1
 static long long              g_procTakenSeq = 0;		// UI ÒÑ¾­È¡µ½µÚ¼¸¸ö½á¹û
 static long long              g_procResultJobId = 0;		// ÒÑ·¢²¼½á¹û¶ÔÓ¦µÄÌá½»ĞòºÅ
@@ -371,60 +472,188 @@ static bool Get75DegXAtY(const ImgData& data, double y, double& x)
 }
 
 // ---------------------------------------------------------------------------
-// ¿ªÊ¼º¸½Ó£ºÂÖ×ÓÖ±ÏßÇ°½ø£¬Í£ÅĞ±ê×¼ÊÇ¡¸¿ªÊ¼º¸½ÓºóµÄÊ×Ö¡ 87¡ã Ö±Ïß³¤¶È¡¹¡£
-// ³¤¶ÈÖ±½ÓÈ¡±¾Ö¡ Hough ³¤Ö±ÏßÀï¡¸|½Ç¶È| ÂäÔÚ 82~92 ¶È¡¹×î³¤µÄÒ»ÌõÏß¶Î³¤¶È£¬
-// ²»½è½»µãÈ¡Ïß£º½»µãÒªÇó 75¡ã/-75¡ã Ò²¼ì³ö£¬Ä©¶ËÄÇÁ½ÌõÏßÏÈ¶ªÊ±»áÁ¬´øÅĞÊ§°Ü¡£
-// Í£ÅĞ£ºÖ®ºóÁ¬Ğø 10 Ö¡¶¼±ÈÊ×Ö¡¶Ì£¨¶Ì³ö kWeldRefTol µÄÔëÉùÓàÁ¿£©¡ú ÅĞ¶¨·ì×ßµ½Í·£¬Í£³µ¡£
-// Á¬Ğø 3 Ö¡¶¼¼ì²»µ½Ò²°´¡¸µ½Í·¡¹Í££¨·ìÒÑÕûÌõÀë¿ªÊÓÒ°£©¡£
+// ¿ªÊ¼º¸½Ó£ºÂÖ×ÓÖ±ÏßÇ°½ø£¬Í£ÅĞ±ê×¼ÊÇ¡¸Ê× kWeldRefFrames(5) Ö¡ 87¡ã Ö±Ïß³¤¶È°´´óĞ¡ÅÅĞòµÄÖĞÎ»Êı¡¹¡£
+//
+// 87¡ã Ö±Ïß³¤¶ÈÔõÃ´Á¿£¨¹Ç¼ÜÍ¼ + 1¡Á5 ºáÏòÍø¸ñ£¬´Ó P2 ½»µãÍùÉÏÊı£©£º
+//   Æğµã£ºP2 ¡ª¡ª data.intersection2£¬Ò²¾ÍÊÇ vertical_line2 ÄÇÌõ 87¡ã ±ßÓëĞ±ÏßµÄ½»µã£»
+//   ·½Ïò£ºÑØ 87¡ã ÍùÉÏµÄÄÇÒ»°ë ¡ª¡ª È¡ data.vertical_line2 µÄµ¥Î»·½ÏòÏòÁ¿ºó·­³É uy < 0
+//         £¨Í¼Ïñ×ø±ê y ÏòÏÂ£¬uy < 0 ¾ÍÊÇÍùÉÏ£©£»vertical_line2 ±¾Ö¡Ã»Ñ¡³öÀ´Ê±°´ 87¡ã ¶µµ×¡£
+//   Ã¿ÍùÉÏ×ß 1 ĞĞ(y-1)£¬x °´ÕâÌõÏßµÄĞ±ÂÊÅ² ux/|uy|£¬Íø¸ñÊ¼ÖÕÑ¹ÔÚÏßµÄÖĞÖáÉÏ£º
+//     È¡ 1¡Á5 µÄºáÏòÍø¸ñ£¨1 ĞĞ ¡Á 5 ÁĞ£¬ÖĞĞÄÊÇÕâÒ»ĞĞµÄ x£©£º
+//       ¡¤ Íø¸ñÀï´æÔÚ 255£¨¹Ç¼Üµã£©-> ³¤¶È¼ÆÊı +1£¬ÕâÒ»ĞĞ¼Ç³É×îĞÂ¶Ëµã£»
+//       ¡¤ Íø¸ñÀïÃ»ÓĞ 255          -> Ö»ÍùÉÏ×ß£¬²»¼ÆÊı¡£
+//   Ò»Ö±×ßµ½Í¼Ïñ×îÉÏÃæÒ»ĞĞ(y=0)£¬Í³¼Æ½áÊø£¬³¤¶È = ¼ÆÊıĞĞÊı£¨Ã¿ÃüÖĞ 1 ĞĞËã 1px£©¡£
+//   Á½¸ö¶Ëµã£ºoutA = P2£¬outB = ×îºóÒ»´ÎÃüÖĞµÄÄÇÒ»ĞĞ ¡ª¡ª ÂÌÏß»­µÄ¾ÍÊÇÁ¿µ½µÄÕâÒ»¶Î£¬
+//   ÓÚÊÇ¡¸»­ÃæÉÏµÄÂÌÏß¡¹¡¸²âÊÔ½çÃæµÄÊı×Ö¡¹¡¸¿ªÊ¼º¸½ÓµÄÍ£ÅĞÖµ¡¹ÈÔÈ»ÊÇÍ¬Ò»¸öÊı¡£
+//
+//   ¹Ç¼Ü¿Ú¾¶£ºÓÅÏÈ data.global_skeleton£¨È«Ö¡£¬×ø±êÓë P2 Ò»ÖÂ£©¡£ROI Ëø¶¨ºóËüÊÇ
+//   ¡¸Õû·ùºÚÍ¼ + Ìõ´øÄÚµÄ¹Ç¼Ü¡¹£¬Ìõ´øÒÔÍâÈ«ÊÇ 0£¬ËùÒÔÊıµ½Ìõ´ø¶¥¶Ë¾Í×ÔÈ»²»ÔÙ¼ÆÊı£»
+//   ËüÎª¿ÕÊ±ÍË»Ø data.skeleton£¨ROI ×ÓÍ¼£©£¬×ø±ê¼ÓÉÏ roi_region.back() µÄÔ­µã»»»ØÈ«Ö¡¡£
+//   ¹Ç¼ÜºÍ P2 ¶¼È¡²»µ½Ê±·µ»Ø false£¬ÉÏ²ã°´¡¸±¾Ö¡Ã»¼ìµ½ 87¡ã Ö±Ïß¡¹´¦Àí¡£
+//
+// Í£ÅĞ£ºÊ× kWeldRefFrames(5) Ö¡Ö»²É¼¯²»ÅĞÍ££¬°ÑÕâ 5 Ö¡µÄ³¤¶È°´´óĞ¡ÅÅĞò¡¢È¡ÖĞÎ»Êıµ±±ê×¼ ¡ª¡ª
+// µ¥Ö¡ÈİÒ×¸ÏÉÏÄ³Ö¡Æ«³¤£¬±ê×¼¶¨¸ßÁËÖ®ºó»áÒ»Â·ÅĞ¡¸±ä¶Ì¡¹¡£±ê×¼¶¨ÏÂÀ´ºó£¬Òª**Á¬Ğø kWeldShortConfirm(x) Ö¡**µÄ
+// ³¤¶È¶¼¶ÌÓÚÕâ¸öÖĞÎ»Êı£¬²ÅÈÏÎªº¸·ì×ßµ½Í·£¨ÖĞÍ¾Ö»ÒªÓĞÒ»Ö¡²»¶ÌÓÚ±ê×¼£¬Á¬Ğø¼ÆÊı¾ÍÇåÁãÖØÀ´£©£»
+// ÅĞµ½Í·ºó**²»µ±³¡Í£³µ**£¬¶øÊÇÔÙÖ±ÏßĞĞ×ß kWeldStopExtraMm(4mm) ²ÅÍ££º
+//   Î»ÒÆ = ËÙ¶È ¡Á Ê±¼ä£ºËÙ¶ÈÈ¡ R1.LinearV[Left]£¨mm/s£¬Óë X0 »ı·ÖÍ¬Ò»¿Ú¾¶£©£¬
+//   Ê±¼äÓÃ¶¨Ê±Æ÷ 18 Ã¿Ò»ÅÄµÄ elapsed ÀÛ¼Ó£¬×ßÂú 4mm Á¢¿ÌÍ£³µ¡£
+// Á¬Ğø kWeldLostConfirm Ö¡¶¼¼ì²»µ½ 87¡ã Ö±Ïß£¨ÕûÌõ·ì¶¼¿´²»µ½ÁË£©Í¬Ñù°´¡¸µ½Í·¡¹´¦Àí£¬
+// Ò²ÊÇ×ßÍêÕâ×îºó 4mm ÔÙÍ£¡£
 // ---------------------------------------------------------------------------
-static const int    kWeldRefConfirm = 10;		// Á¬Ğø¶àÉÙÖ¡¶¼¶ÌÓÚÊ×Ö¡³¤¶È¾ÍÍ£
-static const double kWeldRefTol     = 3.0;	// ÔëÉùÓàÁ¿(px)£º±È Ê×Ö¡-3px ¸ü¶Ì²ÅËã¡¸±ä¶Ì¡¹
-static const int    kWeldLostConfirm = 3;	// Á¬Ğø¶àÉÙÖ¡¼ì²»µ½ 87¡ã Ö±Ïß¾ÍÍ£
-static const double kWeldWalkRps     = 1.0;		// ÂÖ×Ó×ªËÙ(rps)£¬Óë¡¸Ö±ÏßĞĞ×ß¡¹°´Å¥Í¬ËÙ
+static const int    kWeldRefFrames   = 5;		// Ê×¶àÉÙÖ¡°´Æä³¤¶ÈÅÅĞòºóµÄÖĞÎ»Êıµ±Í£ÅĞ±ê×¼
+static const double kWeldRefTol      = 6.0;		// ÔëÉùÓàÁ¿(px)£º0 = ÑÏ¸ñĞ¡ÓÚÊ× 5 Ö¡ÖĞÎ»Êı£»»­Ãæ¶¶¶¯´óÊ±¿Éµ÷´ó
+static const int    kWeldLostConfirm = 5;		// Á¬Ğø¶àÉÙÖ¡¼ì²»µ½ 87¡ã Ö±ÏßËã¡¸µ½Í·¡¹
+static const int    kWeldShortConfirm = 5;	// Á¬Ğø¶àÉÙÖ¡¶ÌÓÚÊ× 5 Ö¡ÖĞÎ»ÊıËã¡¸µ½Í·¡¹£¨x£¬¿Éµ÷£©
+static const double kWeldStopExtraMm = 30;		// ÅĞµ½¡¸µ½Í·¡¹ºóÔÙÖ±ÏßĞĞ×ß¶àÉÙ mm ²ÅÍ£³µ
+static const double kWeldWalkRps     = 2.0;		// ÂÖ×Ó×ªËÙ(rps)£¬Óë¡¸Ö±ÏßĞĞ×ß¡¹°´Å¥Í¬ËÙ
+// Í³¼Æ£ºÁ¬Ğø kWeldLowStreak Ö¡¶¼¶ÌÓÚ±ê×¼Ê±£¬°ÑÕâ 5 Ö¡µÄ³¤¶È + ¹Ç¼ÜÍ¼¼ÇÏÂÀ´£¨Ö»¼ÇÂ¼£¬²»²ÎÓëÍ£ÅĞ£©
+static const int    kWeldLowStreak   = 5;		// Á¬Ğø¶àÉÙÖ¡ËãÒ»×é
+static const bool   kWeldLowSaveImg  = true;	// Í£³µÊ±°ÑÕâ×é¹Ç¼ÜÍ¼´æµ½ CaliData\weld_low
+// 87¡ã ³¤¶ÈÍ³¼Æ²ÎÊı£º1¡Á5 ºáÏòÍø¸ñ
+static const int    kWeldGridHalfW   = 2;	// Íø¸ñÖĞĞÄ×óÓÒ¸÷ 2 ÁĞ£¬Ò»¹² 5 ÁĞ = 1 ĞĞ ¡Á 5 ÁĞ
+static const double kWeldFallbackDeg = 87.0;	// vertical_line2 ±¾Ö¡Ã»Ñ¡³öÀ´Ê±°´ 87¡ã ¶µµ×
+static const bool   kWeldFollowDir   = true;	// true = Íø¸ñÑØ 87¡ã Ïß×ß(x ËæĞĞºÅÅ²)£»false = ¹Ì¶¨ÔÚ P2.x ÊúÖ±ÍùÉÏÊı
 static std::atomic<bool> g_weldRunning(false);
-static double g_weldRefLen   = 0.0;	// ±¾´ÎĞĞ×ßµÄÊ×Ö¡ 87¡ã ³¤¶È(px)£¬0 = »¹Ã»È¡µ½
-static int g_weldShortCount = 0;	// Á¬Ğø¡¸³¤¶È < Ê×Ö¡³¤¶È¡¹Ö¡Êı
+static double g_weldRefLen   = 0.0;	// Í£ÅĞ±ê×¼£ºÊ× 5 Ö¡Ö±Ïß³¤¶È°´´óĞ¡ÅÅĞòºóµÄÖĞÎ»Êı£¬0 = »¹Ã»¶¨ÏÂÀ´
+static double g_weldRefVals[kWeldRefFrames] = {};	// Ê× 5 Ö¡²É¼¯µ½µÄ 87¡ã Ö±Ïß³¤¶È(px)
+static int    g_weldRefGot   = 0;	// Ê× 5 Ö¡ÒÑ¾­²Éµ½¼¸Ö¡ÓĞĞ§³¤¶È
+static bool   g_weldEnding   = false;	// ÒÑ¾­ÅĞµ½¡¸µ½Í·¡¹£¬ÕıÔÚ×ß×îºó kWeldStopExtraMm
+static double g_weldEndMm    = 0.0;	//¡¸µ½Í·¡¹Ö®ºóÒÑ¾­×ßµÄ¾àÀë(mm)£ºÃ¿ÅÄÀÛ¼Ó ËÙ¶È ¡Á elapsed
+static bool   g_weldEndLost  = false;	// ×îºóÕâ 4mm ÊÇÓÉ¡¸Á¬Ğø¼ì²»µ½Ïß¡¹´¥·¢µÄ
+static double g_weldEndLen   = 0.0;	// ´¥·¢ÄÇÒ»¿ÌµÄ 87¡ã ³¤¶È(px)£¬Ö»ÓÃÓÚÌáÊ¾
 static int g_weldLostCount  = 0;	// Á¬Ğø¡¸¼ì²»µ½ 87¡ã Ö±Ïß¡¹Ö¡Êı
+static int g_weldShortCount = 0;	// Á¬Ğø¡¸¶ÌÓÚÊ× 5 Ö¡ÖĞÎ»Êı¡¹Ö¡Êı£¨Âú kWeldShortConfirm ²ÅÅĞµ½Í·£©
 static long long g_weldSeq      = -1;	// ÒÑ¼ûµ½µÄÊ¶±ğ½á¹ûĞòºÅ£¬ÓÃÀ´ÅĞ¶Ï»­Ãæ»¹ÔÚ²»ÔÚ¸üĞÂ
 static DWORD     g_weldFrameMs  = 0;	// ×î½üÒ»´ÎÊÕµ½ĞÂÊ¶±ğ½á¹ûµÄÊ±¿Ì(ms)
+// ---- Á¬Ğø kWeldLowStreak Ö¡¡¸¶ÌÓÚ±ê×¼¡¹µÄÍ³¼Æ£¨³¤¶È + ¹Ç¼ÜÍ¼£©----
+// Ö»ÔÚÓĞĞÂµÄÊ¶±ğ½á¹ûÊ±Î¹Ò»Ö¡£»ÖĞÍ¾Ö»ÒªÓĞÒ»Ö¡²»¶ÌÓÚ±ê×¼£¬ÒÑ²Éµ«²»Âú 5 Ö¡µÄÕâÒ»×é×÷·Ï£¬
+// Ö®ºó´ÓµÚ 1 ¸ñ¸²¸ÇĞ´Èë£»´ÕÂú 5 Ö¡¾Í¶¨×¡£¬Í£³µÊ±ÔÙÂäÅÌ¡£
+static int       g_weldLowCount = 0;						// ÒÑÁ¬Ğø²Éµ½¼¸Ö¡¶ÌÓÚ±ê×¼£¨0 = »¹Ã»¿ªÊ¼ / ±»´ò¶Ï£©
+static double    g_weldLowLens[kWeldLowStreak] = {};	// ÕâÒ»×éÃ¿Ö¡µÄ 87¡ã ³¤¶È(px)
+static long long g_weldLowSeqs[kWeldLowStreak] = {};	// Ã¿Ö¡¶ÔÓ¦µÄÊ¶±ğ½á¹ûĞòºÅ
+static DWORD     g_weldLowMs[kWeldLowStreak] = {};		// Ã¿Ö¡µÄÊ±¿Ì(ms)
+static cv::Mat   g_weldLowSkel[kWeldLowStreak];		// Ã¿Ö¡µÄ¹Ç¼ÜÍ¼
+static bool      g_weldLowDone  = false;				// ÕâÒ»×é 5 Ö¡ÒÑ¾­´ÕÂú
+static bool      g_weldLowSaved = false;				// ÕâÒ»×éÊÇ·ñÒÑ¾­ÂäÅÌ
 
-// ±¾Ö¡ 87¡ã ½ü´¹Ö±ÏßµÄ¼ì²â³¤¶È(px)£ºlong_lines ÀïÈ¡ |½Ç¶È| ÔÚ 82~92 ¶ÈÄÚ×î³¤µÄÒ»ÌõÏß¶Î
-static bool GetVert87LineLength(const ImgData& data, double& len)
+// ---- Ä£Äâº¸½Ó£¨¶¨Ê±Æ÷ 19£©£ºÖ»ÓÃÊÓÆµÎÄ¼şÅÜ 87¡ã Ö±ÏßÊ¶±ğ£¬ÅĞÍ£¹æÔòºÍ¡¸¿ªÊ¼º¸½Ó¡¹Ò»ÖÂ£¬
+//      µ«È«³Ì²»Çı¶¯ÈÎºÎµç»ú / Ğ¡³µ£¨ÕâÀïÖ»¶ÁÊ¶±ğ½á¹û£¬²»Åö R1 / Port1£©----
+static const int    kWeldSimTimerMs = 30;	// ÅĞÍ£¼ì²éÖÜÆÚ(ms)
+static const DWORD  kWeldSimLostMs  = 3000;	// ³¬¹ıÕâÃ´¾ÃÃ»ÓĞĞÂÊ¶±ğ½á¹û = ÊÓÆµ²¥Íê»ò±»Í£µô
+static std::atomic<bool> g_weldSimRunning(false);
+static long long g_weldSimSeq     = -1;		// ÒÑ¼ûµ½µÄÊ¶±ğ½á¹ûĞòºÅ
+static DWORD     g_weldSimFrameMs = 0;		// ×î½üÒ»´ÎÊÕµ½ĞÂÊ¶±ğ½á¹ûµÄÊ±¿Ì(ms)
+static double    g_weldSimRefLen  = 0.0;	// Ê× kWeldRefFrames Ö¡°´´óĞ¡ÅÅĞòºóµÄÖĞÎ»Êı(px)£¬0 = »¹Ã»¶¨ÏÂÀ´
+static double    g_weldSimRefVals[kWeldRefFrames] = {};	// Ê× kWeldRefFrames Ö¡²É¼¯µ½µÄ³¤¶È(px)
+static int       g_weldSimRefGot  = 0;		// Ê× kWeldRefFrames Ö¡ÒÑ¾­²Éµ½¼¸Ö¡
+static int       g_weldSimLowCount = 0;		// Á¬Ğø¶àÉÙÖ¡¶ÌÓÚ±ê×¼£¨µ½ kWeldLostConfirm ²ÅÍ££©
+
+// È¡Ò»×éÑù±¾°´´óĞ¡ÅÅĞòºóµÄÖĞÎ»Êı£¨Å¼Êı¸öÈ¡ÖĞ¼äÁ½ÊıÆ½¾ù£»¿ÕÑù±¾·µ»Ø 0£©
+static double MedianOfSamples(const double* vals, int n)
 {
-	double best = 0.0;
-	for (size_t i = 0; i < data.long_lines.size(); ++i)
-	{
-		const cv::Vec4i& seg = data.long_lines[i];
-		const double dx = (double)seg[2] - seg[0];
-		const double dy = (double)seg[3] - seg[1];
-		const double L = std::hypot(dx, dy);
-		if (L <= best) continue;
-		// ½Ç¶ÈÓÃ atan(dy/dx)£ºÓë findTargetLines Í¬¿Ú¾¶£¬·¶Î§ (-90, 90)£¬87 ¶ÈÏßÅĞ³É 87 »ò -87
-		const double deg = (std::fabs(dx) > 1e-6)
-			? std::atan(dy / dx) * 180.0 / CV_PI
-			: 90.0;	// ÏñËØÍêÈ«´¹Ö±£¨Ã»¼ì³öÕâ¶Î¼¸ºõ²»»á·¢Éú£©
-		if (std::fabs(deg) >= 82.0 && std::fabs(deg) <= 92.0)
-			best = L;
-	}
-	if (best > 0.5)
-	{
-		len = best;
-		return true;
-	}
+	if (n <= 0) return 0.0;
+	std::vector<double> v(vals, vals + n);
+	std::sort(v.begin(), v.end());
+	if (n % 2 == 1) return v[n / 2];
+	return 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
 
-	// ¶µµ×£ºHough ·Ö×éÑ¡³öµÄÁ½Ìõ 87¡ã Ïß£¨½»µãÓÃµÄÄÇÁ½Ìõ£©£¬³¤Ö±ÏßÀïÃ»Ìôµ½Ê±ÓÃËüÃÇ
-	for (int k = 0; k < 2; ++k)
+// ±¾Ö¡ 87¡ã Ö±Ïß³¤¶È(px)£º´Ó P2 ½»µãÑØ 87¡ã ÍùÉÏ£¬ÓÃ 1¡Á5 ºáÏòÍø¸ñÖğĞĞÊı¹Ç¼Üµã¡£
+// ÅĞ¾İ¼ûÉÏÃæµÄËµÃ÷£ºÍø¸ñÀïÓĞ 255 ¾Í +1£¬Ò»Ö±Êıµ½Í¼Ïñ×îÉÏÃæÒ»ĞĞÍ³¼Æ½áÊø¡£
+static bool GetVert87LineLength(const ImgData& data, double& len,
+	cv::Point2d* outA = nullptr, cv::Point2d* outB = nullptr)
+{
+	if (outA) *outA = cv::Point2d(0.0, 0.0);
+	if (outB) *outB = cv::Point2d(0.0, 0.0);
+
+	// 1) ¹Ç¼ÜÍ¼ + ×ø±êÆ«ÒÆ£ºÈ«Ö¡¹Ç¼ÜÓÅÏÈ£¨×ø±êÏµÓë P2 Ò»ÖÂ£©£¬ÍË»Ø ROI ×ÓÍ¼Ê±²¹ÉÏÌõ´øÔ­µã
+	const cv::Mat* skel = nullptr;
+	double offX = 0.0, offY = 0.0;
+	if (!data.global_skeleton.empty() && data.global_skeleton.type() == CV_8UC1)
 	{
-		const cv::Vec4i& seg = (k == 0) ? data.vertical_line : data.vertical_line2;
-		if (seg[0] == 0 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0) continue;
-		const double L = std::hypot((double)seg[2] - seg[0], (double)seg[3] - seg[1]);
-		if (L > 0.5)
+		skel = &data.global_skeleton;
+	}
+	else if (!data.skeleton.empty() && data.skeleton.type() == CV_8UC1)
+	{
+		skel = &data.skeleton;
+		if (!data.roi_region.empty())
 		{
-			len = L;
-			return true;
+			offX = (double)data.roi_region.back().x;
+			offY = (double)data.roi_region.back().y;
 		}
 	}
-	return false;
+	if (skel == nullptr || skel->rows <= 0 || skel->cols <= 0)
+		return false;
+
+	// 2) Æğµã P2£¨È«Ö¡×ø±ê»»Ëãµ½¹Ç¼Ü×ÓÍ¼×ø±ê£©£»²»ÔÚ¹Ç¼ÜÉÏ¾ÍËã±¾Ö¡Ã»¼ìµ½
+	const cv::Point2d p2 = data.intersection2;
+	if (!(p2.x > 0.0 && p2.y > 0.0))
+		return false;
+	const double px = p2.x - offX;
+	const double py = p2.y - offY;
+	if (py < 0.0 || py >= (double)skel->rows)
+		return false;
+
+	// 3) ³¯ÉÏµÄ·½ÏòÏòÁ¿£ºÓÅÏÈÓÃ vertical_line2£¨P2 ÄÇÌõ 87¡ã Ïß£©£¬Í³Ò»·­³É uy < 0
+	double ux = -std::cos(kWeldFallbackDeg * CV_PI / 180.0);
+	double uy = -std::sin(kWeldFallbackDeg * CV_PI / 180.0);
+	const cv::Vec4i& ref = data.vertical_line2;
+	const double rl = std::hypot((double)ref[2] - ref[0], (double)ref[3] - ref[1]);
+	if (rl > 1e-6)
+	{
+		ux = ((double)ref[2] - ref[0]) / rl;
+		uy = ((double)ref[3] - ref[1]) / rl;
+		if (uy > 0.0)
+		{
+			ux = -ux;	// Í¼Ïñ×ø±ê y ÏòÏÂ£ºuy > 0 ÊÇ³¯ÏÂ£¬È¡·´»»³É³¯ÉÏ
+			uy = -uy;
+		}
+		else if (std::fabs(uy) < 1e-9)
+		{
+			ux = 0.0;	// ÍË»¯ÇéĞÎ£¨Ëã³öÀ´½Ó½üË®Æ½£©£º°´ÕıÉÏ·½×ß
+			uy = -1.0;
+		}
+	}
+	// Ã¿ÍùÉÏ 1 ĞĞ£¬x ÑØÕâÌõÏßÅ²¶àÉÙ£º|dx/dy| = |ux/uy|£»
+	// kWeldFollowDir = false Ê±ÆÂ¶È°´ 0 ´¦Àí£¬µÈÓÚ¹Ì¶¨ÔÚ P2.x ÄÇÒ»ÁĞÉÏÊúÖ±ÍùÉÏÊı
+	const double slope = (kWeldFollowDir && std::fabs(uy) > 1e-9) ? (ux / std::fabs(uy)) : 0.0;
+
+	// 4) Ò»ĞĞÒ»ĞĞÍùÉÏÊı£ºÍø¸ñÃüÖĞ¾Í +1£¬Ã»ÓĞ 255 ¾ÍÖ»ÍùÉÏ×ß
+	const int yTop = std::min(cvRound(py), skel->rows - 1);
+	const int cols = skel->cols;
+	int    count = 0;			// ³¤¶È¼ÆÊı£ºÍø¸ñÀïÃüÖĞ¹Ç¼ÜµãµÄĞĞÊı
+	int    lastY = -1;			// ×îºóÒ»´ÎÃüÖĞµÄĞĞ£¨ÂÌÏßµÄÉÏ¶Ëµã£©
+	double lastX = px;
+	for (int y = yTop; y >= 0; --y)
+	{
+		const double x = px + (double)(yTop - y) * slope;	// ÕâÒ»ĞĞÍø¸ñÖĞĞÄµÄ x
+		const int cx = cvRound(x);
+		const uchar* prow = skel->ptr<uchar>(y);
+		bool hit = false;
+		for (int k = -kWeldGridHalfW; k <= kWeldGridHalfW; ++k)
+		{
+			const int xx = cx + k;
+			if (xx < 0 || xx >= cols) continue;
+			if (prow[xx] != 0)	// ¹Ç¼ÜÊÇ 0/255 µÄ¶şÖµÍ¼£¬·Ç 0 ¼´ 255
+			{
+				hit = true;
+				break;
+			}
+		}
+		if (hit)
+		{
+			++count;
+			lastY = y;
+			lastX = x;
+		}
+	}
+	if (count <= 0 || lastY < 0)
+		return false;
+
+	len = (double)count;	// Ã¿ÃüÖĞÒ»ĞĞËã 1px
+	if (outA) *outA = cv::Point2d(px + offX, py + offY);				// Æğµã = P2
+	if (outB) *outB = cv::Point2d(lastX + offX, (double)lastY + offY);	// ¶¥¶Ë = ×îºóÒ»´ÎÃüÖĞ
+	return true;
 }
 
 // UI Ïß³Ì£ºÈ¡±¾Ö¡ 87¡ã Ö±Ïß³¤¶È£»·µ»Ø false ±íÊ¾±¾Ö¡Ã»²âµ½
@@ -437,6 +666,14 @@ static bool GetLatestVert87Len(double& len, long long* seqOut = nullptr)
 	if (!g_procVertLenValid) return false;
 	len = g_procVertLen;
 	return true;
+}
+
+// ²âÊÔ½çÃæÓÃ£ºÊµÊ±È¡±¾Ö¡ 87¡ã Ö±Ïß³¤¶È
+// ¶ÁµÄ¾ÍÊÇ g_procVertLen ¡ª¡ª Í¼Ïñ´¦ÀíÏß³ÌÃ¿Ö¡¶¼ÓÃ GetVert87LineLength ËãºÃ´æ½øÀ´µÄ£¬
+// ËùÒÔÕâÀïÄÃµ½µÄºÍ¡¸¿ªÊ¼º¸½Ó¡¹Í£ÅĞÓÃµÄÍêÈ«ÊÇÍ¬Ò»¸öÊı£¬²»±ØÁíËãÒ»±é¡£
+bool CPage1Dlg::GetVert87LenNow(double& len, long long* seqOut) const
+{
+	return GetLatestVert87Len(len, seqOut);
 }
 
 static void RequestProcessReset()
@@ -547,6 +784,19 @@ bool LiveProc_TakeView(cv::Mat& view, cv::Rect& roi, int& roiW, int& roiH, int& 
 	return true;
 }
 
+// È¡±¾Ö¡Á¿³öµÄ 87¡ã Ïß¶Î£¨È«Ö¡ÏñËØ×ø±êµÄÁ½¸ö¶Ëµã£ºP2 -> ÍùÉÏÊıµ½µÄ¶¥¶Ë£©¡£
+// Óë LiveProc_TakeView ÄÃµ½µÄÊÓÍ¼Í¬Ò»×ø±êÏµ£¨¶¼ÊÇÕû·ùÔ­Í¼£©£¬¿ÉÒÔÖ±½Ó»­ÔÚÄÇÕÅÍ¼ÉÏ£»
+// ÓÃµÄ¾ÍÊÇ¡¸¿ªÊ¼º¸½Ó¡¹Í£ÅĞÊ±Á¿µÄÄÇÒ»¶Î£¬ËùÒÔÏÔÊ¾ºÍÅĞ¶¨¿Ú¾¶ÍêÈ«Ò»ÖÂ¡£
+// ·µ»Ø false = ±¾Ö¡Ã»Á¿³ö 87¡ã Ïß¶Î¡£
+bool LiveProc_Get87Line(cv::Point2d& a, cv::Point2d& b)
+{
+	std::lock_guard<std::mutex> rk(g_procResultLock);
+	if (!g_proc87Valid) return false;
+	a = g_proc87A;
+	b = g_proc87B;
+	return true;
+}
+
 // ---------------------------------------------------------------------------
 // ×é×°ÊµÊ±ÊÓÍ¼£ºÖ»Êä³ö¹Ç¼ÜÍ¼£¬°´Ô­Í¼³ß´ç£¬²»×öÈÎºÎËõ·Å¡£
 //   ¡¸Í¼ÏñÏÔÊ¾¡¹Ò³£¨IDD_DIALOG1£©ÄÃµ½ÕâÕÅÍ¼ºó 1:1 Ìù³öÈ¥£¬ÕâÀïÒ»µ© resize ¾ÍµÈÓÚÑ¹Ëõ£¬
@@ -610,6 +860,18 @@ static void BuildLiveProcView(const ImgData& data, cv::Mat& out)
 // ¹¤×÷Ïß³ÌÖ÷Ìå£ºËùÓĞÍ¼Ïñ¼ÆËã¶¼ÔÚÕâÀï£¬ËãÍêÖ»½»½Ó½á¹û
 static void ProcThreadProc()
 {
+	// ===== Í¼Ïñ´¦ÀíºÄÊ±Í³¼Æ£¨½ö±¾Ïß³Ì·ÃÎÊ£¬ÎŞĞèÔ­×Ó£©=====
+	// ÓÃ¸ß¾«¶ÈÊ±ÖÓ²âÁ½¶Î£ºÊ¶±ğºËĞÄ getIntersection¡¢º¬µş¼Ó²ã»æÖÆµÄÕûÖ¡ºÄÊ±¡£
+	// Ã¿Ö¡Êä³öµ¥Ö¡ºÄÊ±£¨cout + VS Êä³ö´°¿Ú£©£¬Ã¿ kProcTimeReportFrames Ö¡Êä³öÒ»´Î´°¿Ú»ã×Ü¡£
+	LARGE_INTEGER qpf;
+	QueryPerformanceFrequency(&qpf);
+	const double ticksPerMs = (double)qpf.QuadPart / 1000.0;
+	static const int kProcTimeReportFrames = 20;
+	long long procTimeFrames = 0;
+	double sumCore = 0.0, maxCore = 0.0;
+	double sumAll = 0.0, maxAll = 0.0;
+	double coreMs = 0.0, allMs = 0.0;
+
 	while (g_procRunning.load(std::memory_order_relaxed))
 	{
 		if (g_procResetRequest.exchange(false))
@@ -628,6 +890,9 @@ static void ProcThreadProc()
 			g_procX75Valid = false;
 			g_procVertLen = 0.0;
 			g_procVertLenValid = false;
+			g_proc87A = cv::Point2d(0.0, 0.0);
+			g_proc87B = cv::Point2d(0.0, 0.0);
+			g_proc87Valid = false;
 			++g_procResultSeq;			// ÈÃ UI ¶ªµôÖØÖÃÖ®Ç°µÄ¾ÉÍ¼
 		}
 
@@ -651,12 +916,19 @@ static void ProcThreadProc()
 		}
 
 		cv::Mat display;
+		// ¡¾ºÄÊ±´òµã¡¿t0¡út1 ÊÇ´¿Ëã·¨£¬t0¡út2 º¬µş¼Ó²ã
+		LARGE_INTEGER t0, t1, t2;
 		try
 		{
 			// ÖØ¼ÆËã£ºÔ¤´¦Àí / Ï¸»¯ / Hough / ROI / Ö±ÏßÄâºÏ
+			QueryPerformanceCounter(&t0);
 			g_videoTask.getIntersection(g_videoData, frame, cv::Point2d(0, 0));
+			QueryPerformanceCounter(&t1);
 			display = frame.clone();
 			DrawVideoOverlay(display, g_videoData);	// µş¼Ó²ãÒ²ÔÚÕâÀï»­£¬UI Ö»¸ºÔğÌùÍ¼
+			QueryPerformanceCounter(&t2);
+			coreMs = (double)(t1.QuadPart - t0.QuadPart) / ticksPerMs;
+			allMs = (double)(t2.QuadPart - t0.QuadPart) / ticksPerMs;
 		}
 		catch (const cv::Exception& e)
 		{
@@ -673,11 +945,39 @@ static void ProcThreadProc()
 		if (jobGen != g_procGen.load(std::memory_order_acquire))
 			continue;
 
+		// ¡¾ºÄÊ±Í³¼Æ¡¿Ã¿Ö¡¶¼Êä³öµ¥Ö¡ºÄÊ±£¨cout + VS Êä³ö´°¿ÚË«Í¨µÀ£©£¬Ã¿ 20 Ö¡ÔÙÊä³öÒ»´Î»ã×Ü
+		++procTimeFrames;
+		sumCore += coreMs;
+		sumAll += allMs;
+		if (coreMs > maxCore) maxCore = coreMs;
+		if (allMs > maxAll) maxAll = allMs;
+
+		std::ostringstream costOss;
+		costOss << "Í¼Ïñ´¦ÀíºÄÊ±(±¾Ö¡): Ê¶±ğºËĞÄ " << coreMs
+			<< " ms | º¬µş¼Ó²ã " << allMs << " ms";
+		std::cout << costOss.str() << std::endl;
+		OutputDebugStringA((costOss.str() + "\n").c_str());	// VS¡¸Êä³ö¡¹´°¿ÚÖ±½Ó¿É¼û
+
+		if (procTimeFrames >= kProcTimeReportFrames)
+		{
+			std::ostringstream sumOss;
+			sumOss << "Í¼Ïñ´¦ÀíºÄÊ±(½ü" << procTimeFrames << "Ö¡): Ê¶±ğºËĞÄ Æ½¾ù "
+				<< (sumCore / procTimeFrames) << " ms ×î´ó " << maxCore
+				<< " ms | º¬µş¼Ó²ã Æ½¾ù " << (sumAll / procTimeFrames)
+				<< " ms ×î´ó " << maxAll << " ms";
+			std::cout << sumOss.str() << std::endl;
+			OutputDebugStringA((sumOss.str() + "\n").c_str());
+			procTimeFrames = 0;
+			sumCore = sumAll = 0.0;
+			maxCore = maxAll = 0.0;
+		}
+
 		double x75 = 0.0;
 		const bool x75_valid = Get75DegXAtY(g_videoData, kVertSampleY, x75);
 
 		double vlen = 0.0;							// 87¡ã Ö±Ïß¼ì²â³¤¶È£º¸ø¡¸¿ªÊ¼º¸½Ó¡¹Í£ÅĞ
-		const bool vlen_valid = GetVert87LineLength(g_videoData, vlen);
+		cv::Point2d l87a(0.0, 0.0), l87b(0.0, 0.0);	// ±¾Ö¡Á¿³öµÄ 87¡ã Ïß¶Î¶Ëµã£¨P2 ÍùÉÏÊıµ½¶¥£¬»­ÂÌÏßÓÃ£©
+		const bool vlen_valid = GetVert87LineLength(g_videoData, vlen, &l87a, &l87b);
 
 		// ÊµÊ±ÊÓÍ¼£º¿ª¹Ø¹Ø×Å¾ÍÍêÈ«²»×ö£»Æ´Í¼Òì³£Ö»¶ªÕâÒ»ÕÅ£¬²»Ó°ÏìÊ¶±ğ
 		cv::Mat liveView;
@@ -702,6 +1002,37 @@ static void ProcThreadProc()
 		g_procX75Valid = x75_valid;
 		g_procVertLen = vlen;
 		g_procVertLenValid = vlen_valid;
+		g_proc87A = l87a;
+		g_proc87B = l87b;
+		g_proc87Valid = vlen_valid;
+		// ¡¾ÒÑ×¢ÊÍ¡¿º¸½ÓÖĞ¡¸Ğ¡ÓÚÊ× 5 Ö¡±ê×¼µÄÁ¬Ğø 5 Ö¡Í¼Ïñ²É¼¯/±£´æ¡¹ÒÑÍ£ÓÃ£¬
+		// ²»ÔÙÃ¿Ö¡°Ñ¹Ç¼ÜÍ¼¿½½ø g_procSkel£¨¸Ã¿½±´Ö»¸øÄÇÌ×²É¼¯ÓÃ£¬Æ½Ê±°×¿½Ò»ÕÅÈ«Ö¡Í¼£©¡£
+		// ĞèÒª»Ö¸´²É¼¯Ê±°ÑÏÂÃæ×¢ÊÍµôµÄ¿é½â¿ª£¬²¢·Å¿ª WeldLowStreakFeed / SaveWeldLowStreak µÄ #if 0¡£
+		/*g_procSkel.release();
+		if (g_weldRunning.load(std::memory_order_relaxed))
+		{
+			if (!g_videoData.global_skeleton.empty() && g_videoData.global_skeleton.type() == CV_8UC1)
+			{
+				g_videoData.global_skeleton.copyTo(g_procSkel);
+			}
+			else if (!g_videoData.skeleton.empty() && g_videoData.skeleton.type() == CV_8UC1)
+			{
+				const cv::Mat& sub = g_videoData.skeleton;
+				if (!g_videoData.roi_region.empty() && !g_videoData.inputcolor.empty())
+				{
+					cv::Mat full = cv::Mat::zeros(g_videoData.inputcolor.size(), CV_8UC1);
+					const cv::Rect r = g_videoData.roi_region.back() & cv::Rect(0, 0, full.cols, full.rows);
+					const cv::Rect sr = cv::Rect(0, 0, r.width, r.height) & cv::Rect(0, 0, sub.cols, sub.rows);
+					if (sr.width > 0 && sr.height > 0)
+						sub(sr).copyTo(full(cv::Rect(r.x, r.y, sr.width, sr.height)));
+					g_procSkel = full;
+				}
+				else
+				{
+					sub.copyTo(g_procSkel);
+				}
+			}
+		}*/
 		g_procResultJobId = jobId;	// ½á¹ûÓëÌá½»ĞòºÅÅä¶Ô£¬¹©±ê¶¨ÕâÀà¡¸ÒªµÈ×Ô¼ºÄÇÖ¡¡¹µÄµ÷ÓÃ·½Ê¹ÓÃ
 		++g_procResultSeq;
 
@@ -751,6 +1082,79 @@ static void ResumePreviewTimer(CWnd* pWnd)
 	if (!pWnd || !g_previewResumePending) return;
 	g_previewResumePending = false;
 	pWnd->SetTimer(13, g_previewTimerMs, nullptr);	// °´Ô­ÖÜÆÚ»Ö¸´
+}
+
+// ¿ªÊ¼Â¼ÖÆ£ºÎÄ¼şÃûºÍÖ¡ÂÊÏÈ¶¨ºÃ£¬Ğ´ÈëÆ÷µÈÊ×Ö¡µ½ÁËÔÙ´ò¿ª£¨³ß´çÓÉÊ×Ö¡¾ö¶¨£©
+static bool StartRecord()
+{
+	if (g_recOn.load()) return true;
+
+	const CString stamp = CTime::GetCurrentTime().Format(_T("%Y%m%d_%H%M%S"));
+	const CString path = GetExeDir() + _T("record_") + stamp + _T(".avi");
+
+	// Ö¡ÂÊ¾ö¶¨»Ø·ÅÊÇ·ñÊµÊ±£º
+	//   ÉãÏñÍ· -> Êµ²â²É¼¯Ö¡ÂÊ£¨ÕâÌ¨Ïà»úÖ»ÓĞ 5fps ×óÓÒ£¬Ğ´ËÀ 30 »á±ä³É¿ì·Å£©
+	//   ÊÓÆµ»Ø·Å -> ²¥·Å½Ú×à£¨¶¨Ê±Æ÷ÖÜÆÚ£©£¬Â¼ÏÂÀ´¾ÍÊÇ¡¸Äã¿´µ½µÄÄÇ¸öËÙ¶È¡¹
+	double fps = 0.0;
+	if (g_videoSourceFlag == 1)
+		fps = 1000.0 / (double)(g_previewTimerMs > 0 ? g_previewTimerMs : 200);
+	else
+		fps = MeasureCaptureFps(400);
+	if (fps < 1.0 || fps > 120.0) fps = 25.0;	// ²â²»µ½¾Í°´ 25£¬±ğÈÃ fps Îª 0
+
+	{
+		std::lock_guard<std::mutex> lk(g_recLock);
+		if (g_recWriter.isOpened()) g_recWriter.release();
+		g_recPath = path;
+		g_recW = 0;
+		g_recH = 0;
+		g_recFps = fps;
+		g_recFrames.store(0);
+		g_recSizeWarned = false;
+		g_recStart = GetTickCount();
+	}
+	g_recOn.store(true);
+	return true;
+}
+
+// ½áÊøÂ¼ÖÆ£ºÏÈÂä±êÖ¾ÔÙ¹ØÎÄ¼ş£¬Ğ´Ïß³ÌµÈËøÄÃµ½ºó»á¿´µ½±êÖ¾ÒÑÇå¶øÖ±½Ó·µ»Ø
+static void StopRecord()
+{
+	if (!g_recOn.exchange(false)) return;
+	std::lock_guard<std::mutex> lk(g_recLock);
+	if (g_recWriter.isOpened())
+	{
+		g_recWriter.release();
+		CStringA pathA(g_recPath);
+		std::cout << "Â¼Ïñ½áÊø: " << pathA.GetString()
+		          << "  ¹² " << g_recFrames.load() << " Ö¡" << std::endl;
+	}
+}
+
+// °´Å¥ÓÒ±ßµÄ×´Ì¬ÎÄ×Ö£¨UI Ïß³Ìµ÷ÓÃ£»200ms ½ÚÁ÷£¬±ğÃ¿¸ö tick ¶¼Ë¢¿Ø¼ş£©
+static void RefreshRecordStatus(CWnd* pWnd)
+{
+	if (pWnd == NULL || !::IsWindow(pWnd->GetSafeHwnd())) return;
+	static DWORD last = 0;
+	const DWORD now = GetTickCount();
+	if (now - last < 200) return;
+	last = now;
+
+	CString text;
+	if (g_recOn.load())
+	{
+		const double sec = (now - g_recStart) / 1000.0;
+		text.Format(_T("Â¼ÖÆÖĞ %lld Ö¡ / %.0f Ãë"), g_recFrames.load(), sec);
+	}
+	else if (g_recFrames.load() > 0)
+	{
+		text.Format(_T("ÒÑÂ¼ %lld Ö¡"), g_recFrames.load());	// Í£Ö¹ºó±£Áô½á¹û£¬±ğÁ¢¿Ì±ä³É¡¸Î´Â¼ÖÆ¡¹
+	}
+	else
+	{
+		text = _T("Î´Â¼ÖÆ");
+	}
+	pWnd->SetDlgItemText(IDC_STATIC_REC, text);
 }
 
 // Ë®Æ½/ÊúÖ±°´Å¥µÄ½»µã¼ÇÂ¼×´Ì¬
@@ -878,6 +1282,7 @@ CPage1Dlg::CPage1Dlg(CWnd* pParent /*=NULL*/)	// CPage1Dlg ÀàµÄ¹¹Ôìº¯ÊıÊµÏÖ£¬ÓÃÓ
 
 CPage1Dlg::~CPage1Dlg()
 {
+	StopRecord();			// ¹ØµôÂ¼ÏñÎÄ¼ş£¬·ñÔò avi Ë÷ÒıÃ»Ğ´È«»á´ò²»¿ª
 	StopProcessThread();	// ÏÈÍ£Í¼Ïñ´¦ÀíÏß³Ì£¨Ëü¿ÉÄÜÕıÔÚÓÃ²É¼¯Ö¡£©
 	StopCaptureThread();	// ÔÙÍ£²É¼¯Ïß³Ì£¬×îºóÈÃ cap ËæÈ«¾Ö¶ÔÏóÎö¹¹
 	//KillTimer(13);
@@ -1033,6 +1438,8 @@ BEGIN_MESSAGE_MAP(CPage1Dlg, CDialogEx)
 	ON_BN_CLICKED(IDC_BUTTON_TEST_DLG, &CPage1Dlg::OnBnClickedButtonTestDlg)
 	ON_BN_CLICKED(IDC_BUTTON_ANGLE_CORR, &CPage1Dlg::OnBnClickedButtonAngleCorr)
 	ON_BN_CLICKED(IDC_BUTTON_WELD_START, &CPage1Dlg::OnBnClickedButtonWeldStart)
+	ON_BN_CLICKED(IDC_BUTTON_WELD_SIM, &CPage1Dlg::OnBnClickedButtonWeldSim)
+	ON_BN_CLICKED(IDC_BTN_RECORD, &CPage1Dlg::OnBnClickedButtonRecord)
 END_MESSAGE_MAP()
 // ÈÕÖ¾Ğ´Èë½Ó¿Ú
 bool WriteToLogEnd(const CString& filePath, const CString& message){
@@ -1458,8 +1865,15 @@ void CPage1Dlg::OnBnClickedButton3(){
 	KillTimer(18);                                  // ¿ªÊ¼º¸½ÓĞĞ×ß
 	g_weldRunning.store(false);                     // ¸´Î»º¸½Ó×´Ì¬£¬°´Å¥ÎÄ×ÖÏÂ´ÎÖØĞÂ°ÚÕı
 	g_weldRefLen = 0.0;
-	g_weldShortCount = 0;
+	for (int k = 0; k < kWeldRefFrames; ++k)
+		g_weldRefVals[k] = 0.0;
+	g_weldRefGot = 0;
+	g_weldEnding = false;
+	g_weldEndMm = 0.0;
+	g_weldEndLost = false;
+	g_weldEndLen = 0.0;
 	g_weldLostCount = 0;
+	g_weldShortCount = 0;
 	SetDlgItemText(IDC_BUTTON_WELD_START, _T("¿ªÊ¼º¸½Ó"));
 	RestoreAngleCaliSpeed(m_speed);                 // ¼±Í£Ê±»Ö¸´½Ç¶È±ê¶¨ÁÙÊ±ÂÖËÙ
 	CheckDlgButton(IDC_CHECK_LIMIT_TEST, BST_UNCHECKED);
@@ -1830,7 +2244,7 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 	// °Ñ¿ò»­³öÀ´ÊÇÎªÁËÈâÑÛÈ·ÈÏ£º¿òÓĞÃ»ÓĞÕæµÄÌ××¡º¸·ì¡¢Æ«ÒÆÁ¿£¨cx¡À20 / cy¡À150 ÕâÀà£©µ÷µÃ¶Ô²»¶Ô¡£
 	// Êı¾İÀ´×Ô data.refine_box[2]£¬ÓÉ roiProcess Ìî£¬Óë´«½ø createRoiMasks µÄÊÇÍ¬Ò»×éÖµ£»
 	// valid == false ËµÃ÷¸Ãµã±¾Ö¡Ã»¾«ĞŞ£¨Ã»ÓĞ¾«ĞŞÖĞĞÄ£¬ÑØÓÃ Hough ½á¹û£©£¬´ËÊ±²»»­¡£
-	const cv::Scalar kRefineColor[2][2] = {
+	/*const cv::Scalar kRefineColor[2][2] = {
 		{ cv::Scalar(0, 255, 0),   cv::Scalar(255, 0, 0)   },	// P1£ºÉÏÇøÓòÂÌ / ÏÂÇøÓòÀ¶
 		{ cv::Scalar(255, 255, 0), cv::Scalar(0, 165, 255) }	// P2£ºÉÏÇøÓòÇà / ÏÂÇøÓò³È
 	};
@@ -1838,7 +2252,7 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 		const ImgData::RefineBox& rb = data.refine_box[k];
 		if (!rb.valid)
 			continue;	// Õâ¸öµã±¾Ö¡Ã»½¨¾«ĞŞ¿ò
-
+			ai
 		// ÉÏ¡¢ÏÂ¸÷Ò»¸ö¾ØĞÎ¡£Rect(x, y, w, h) ÒªÇó¿í¸ßÎªÕı£¬
 		// Æ«ÒÆÁ¿Ğ´·´£¨ÆğÊ¼ > ½áÊø£©Ê±¿í¸ß»á <= 0£¬ÕâÖÖ¿òÖ±½ÓÌø¹ı²»»­£»
 		// ¿ò³¬³öÍ¼Ïñ±ß½çµÄ²¿·Ö²»ÓÃ×Ô¼º²Ã£ºcv::rectangle »á×Ô¶¯²Ãµ½Í¼ÄÚ£¬
@@ -1857,7 +2271,8 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 			cv::putText(img, tag, cv::Point(upBox.x + 2, upBox.y + 12),
 				cv::FONT_HERSHEY_SIMPLEX, 0.4, kRefineColor[k][0], 1, cv::LINE_AA);
 		}
-	}
+	}*/
+
 
 	// µÚÒ»½»µã£ºInterPointUpdate ÒÑ°ÑËü¸üĞÂÎª×îÖÕÖµ£¨º¬¾«ĞŞºÍµ¥µã»ØÍË£©
 	cv::Point2d point = data.intersection;
@@ -1896,23 +2311,29 @@ static void DrawVideoOverlay(cv::Mat& img, const ImgData& data)
 
 	DrawFixedPointOverlay(img);	// ¹Ì¶¨µã£ºy = ¹Ì¶¨µã y µÄË®Æ½²Î¿¼Ïß
 
-	// º¸½ÓĞĞ×ßÖĞ£º°ÑÍ£ÅĞÓÃµÄ 87¡ã Ö±Ïß³¤¶ÈºÍÊ×Ö¡±ê×¼»­ÔÚ×óÏÂ½Ç£¬ºìÉ« = ÒÑ¾­¶ÌÓÚÊ×Ö¡±ê×¼
+	// º¸½ÓĞĞ×ßÖĞ£º°ÑÅĞÍ£ÓÃµÄ 87¡ã Ö±Ïß³¤¶È¡¢Ê× 5 Ö¡ÖĞÎ»Êı±ê×¼ºÍ¡¸ÔÙ×ß 4mm¡¹µÄ½ø¶È»­ÔÚ×óÏÂ½Ç£¬
+	// ºìÉ« = ÒÑ¾­ÅĞµ½Í·£¨³¤¶È¶ÌÓÚ±ê×¼£¬»ò¸ù±¾¼ì²»µ½£©
 	if (g_weldRunning.load(std::memory_order_relaxed))
 	{
 		double wlen = 0.0;
 		const bool wok = GetVert87LineLength(data, wlen);
-		char wtext[128];
+		char wtext[160];
 		const bool haveRef = (g_weldRefLen > 0.5);
-		const bool reached = (!wok || (haveRef && wlen < g_weldRefLen - kWeldRefTol));
-		if (!wok && haveRef)
+		const bool reached = (g_weldEnding || !wok) && haveRef;// && wlen < g_weldRefLen - kWeldRefTol;
+		if (g_weldEnding)
+			std::snprintf(wtext, sizeof(wtext), "weld end: +%.2f/%.1f mm (len %.1fpx / ref %.1fpx)",
+				g_weldEndMm, kWeldStopExtraMm, wlen, g_weldRefLen);
+		else if (!wok && haveRef)
 			std::snprintf(wtext, sizeof(wtext), "weld len=none (ref %.1fpx)", g_weldRefLen);
 		else if (!wok)
 			std::snprintf(wtext, sizeof(wtext), "weld len=none (ref pending)");
 		else if (!haveRef)
-			std::snprintf(wtext, sizeof(wtext), "weld len=%.1fpx (adopting ref...)", wlen);
+			std::snprintf(wtext, sizeof(wtext), "weld len=%.1fpx (ref median %d/%d: %.1fpx)",
+				wlen, g_weldRefGot, kWeldRefFrames,
+				MedianOfSamples(g_weldRefVals, g_weldRefGot));
 		else
-			std::snprintf(wtext, sizeof(wtext), "weld len=%.1fpx / ref %.1fpx (%d/%d)",
-				wlen, g_weldRefLen, g_weldShortCount, kWeldRefConfirm);
+			std::snprintf(wtext, sizeof(wtext), "weld len=%.1fpx / ref %.1fpx",
+				wlen, g_weldRefLen);
 		cv::putText(img, wtext, cv::Point(8, img.rows - 12), cv::FONT_HERSHEY_SIMPLEX,
 			0.5, reached ? cv::Scalar(0, 0, 255) : cv::Scalar(0, 255, 0), 1, cv::LINE_AA);
 	}
@@ -2071,6 +2492,7 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 			WriteIntersectionRecord(p1, p2);
 			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
 		}
+		RefreshRecordStatus(this);	// Â¼ÖÆÖĞ¾ÍË¢ĞÂÖ¡Êı/ÃëÊı£¬Ã»Â¼ÖÆÊ±Á¢¿Ì·µ»Ø
 	}
 	if (nIDEvent == 14) {
 		if (!g_videoFileCap.isOpened()) {
@@ -2089,6 +2511,9 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 		// »º´æµ±Ç°ÊÓÆµÖ¡£¬¼±Í£ºó¡°Ö±Ïß·½³ÌÏÔÊ¾¡±Ê¹ÓÃÕâÒ»Ö¡
 		g_lastVideoFrame = frame.clone();
 
+		// ÊÓÆµ»Ø·ÅÊ±Â¼ÖÆ£ºĞ´µÄ¾ÍÊÇ²¥·Å³öÈ¥µÄÕâÒ»Ö¡£¨»Ø·Å±¾ÉíÊÇ¶¨Ê±Æ÷½Ú×à£¬Ò»Ö¡Ò»ÅÄ£©
+		WriteRecordFrame(frame);
+
 		// ÊÓÆµÖ¡Í¬ÑùÖ»Í¶µİ£ºÊ¶±ğÔÚ¹¤×÷Ïß³Ì£¬²¥·Å½Ú×à²»ÊÜµ¥Ö¡ºÄÊ±Ó°Ïì
 		SubmitProcessFrame(frame);
 
@@ -2099,6 +2524,7 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 			WriteIntersectionRecord(p1, p2);
 			ShowMatOnPicture(GetDlgItem(IDC_PICTURE), display);
 		}
+		RefreshRecordStatus(this);
 	}
 	if (nIDEvent == 15) {	// ÏŞÎ»²âÊÔÄ£Ê½£º¶¨Ê±²ÉÑùÏŞÎ»¿ª¹Ø
 		LimitTestTick();
@@ -2120,6 +2546,9 @@ void CPage1Dlg::OnTimer(UINT_PTR nIDEvent) {
 	}
 	if (nIDEvent == 18) {	// ¿ªÊ¼º¸½Ó£ºÖ±ÏßĞĞ×ß + 87¡ã Ö±Ïß³¤¶ÈÍ£ÅĞ
 		WeldWalkTick();
+	}
+	if (nIDEvent == 19) {	// Ä£Äâº¸½Ó£ºÖ»¿´ 87¡ã Ö±Ïß³¤¶È£¬²»¶¯Ğ¡³µ
+		WeldSimTick();
 	}
 	CDialogEx::OnTimer(nIDEvent);  // µ÷ÓÃ»ùÀàµÄ OnTimer
 }
@@ -2190,6 +2619,19 @@ void CPage1Dlg::LimitTestTick()
 	AfxMessageBox(msg);
 }
 
+// ©¤©¤ Ë®Æ½±ê¶¨µÄÎ»ÖÃÁãµãÓë²ÉÑùµãÎ» ©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
+// Ô­µã = ³õÊ¼¸´Î»(¹éÁã)ºóµÄÎ»ÖÃ£¬Ò²¾ÍÊÇ HoriOut = kHoriCaliOriginOut(30mm) ÄÇÒ»´¦¡£
+// °´ÏÂ¡¸Ë®Æ½±ê¶¨¡¹ºóÏÈ°Ñ R1.HoriOut ÖÃÎª kHoriCaliOriginOut£¬ÔÙÏòÇ°Éì kHoriCaliStartMm(5mm)£¬
+// °ÑÄÇÀï¼Ç×÷ +5mm ÔÙ¿ªÊ¼±ê£»Ö®ºóÃ¿ kHoriCaliStepMm(1mm) Íù»ØËõÒ»×é ¡ú Î»ÖÃ +5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5mm¡£
+// ÄâºÏÒò±äÁ¿£ºdep = kHoriCaliOriginOut - HoriOut£¨Ô­µã 0¡¢ÍùÇ°ÉìÎª¸º£©£¬
+// °Ñ HoriOut ËÙ¶È»ı·ÖµÄ¼ÇÕËÎó²î´ø½øÄâºÏ¡£Ëü±¾Éí¾ÍÊÇ¡¸ÒªÒÆ¶¯¶àÉÙ²ÅÄÜ»ØÔ­µã¡¹£¬
+// ËùÒÔ CalculateHori Ö±½Ó·µ»ØÄâºÏÖµ¡£
+static const double kHoriCaliOriginOut = 30.0;	// Ô­µã(¹éÁãÎ»)¶ÔÓ¦µÄ HoriOut£¬Óë TargetHoriOutInitial Ò»ÖÂ
+static const double kHoriCaliStartMm   = 5.0;	// ±ê¶¨Æğµã£ºÔ­µãÇ°·½ 5mm£¨´Ë´¦Î»ÖÃ¼Ç×÷ +5mm£©
+static const double kHoriCaliStepMm    = 1.0;	// Ö®ºóÃ¿Íù»ØËõ 1mm ±êÒ»×é
+static const int    kHoriCaliGroups    = 11;	// ²ÉÑù×éÊı£º+5 ~ -5 ¹² 11 ×é
+static bool         g_horiCaliSeekStart = false;	// ÕıÔÚ´ÓÔ­µã×ßÏò +5mm Æğµã£ºÕâÒ»ÌËÖ»ÒÆ¶¯¡¢²»²ÉÑù
+
 vector<double> sumx, sumx_rmv, pointx, horidis;
 vector<double> sumy, sumy_rmv, pointy, vertidis, a, b;	// sumy: ÊúÖ±±ê¶¨²ÉÑù£¨75¡ãÏßÔÚ y=480 µÄ x£©
 void CPage1Dlg::OnBnClickedButton9()	// Ë®Æ½±ê¶¨
@@ -2206,7 +2648,13 @@ void CPage1Dlg::OnBnClickedButton9()	// Ë®Æ½±ê¶¨
 	sumx_rmv.clear();
 	R1.HoriDis.clear();
 	R1.HoriPoints.clear();
-	R1.HoriOut = 30.0;
+	// Î»ÖÃÁãµã£ºÔ­µã(¹éÁãÎ»)¶ÔÓ¦µÄ HoriOut ¹Ì¶¨Îª kHoriCaliOriginOut(30mm)£¬
+	// °´ÏÂ±ê¶¨Ê±ÏÈ°Ñ R1.HoriOut Ç¿ÖÆĞ´»Ø¸ÃÖµ£»Ö®ºóÏòÇ°Éì 5mm µ½ +5mm ÔÙ¿ªÊ¼²ÉÑù£¬
+	// Ã¿Íù»ØËõ 1mm ±êÒ»×é£¨Î»ÖÃ +5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5£©¡£
+	R1.HoriOut = kHoriCaliOriginOut;
+	g_horiCaliSeekStart = true;		// µÚÒ»ÌËÏÈÈ¥ +5mm Æğµã
+	R1.isHoriMove = false;			// Çåµô²ĞÁôµÄÒÆ¶¯×´Ì¬£¬·ñÔòÈ¥ÆğµãÄÇÒ»²½Æğ²»À´
+	R1.HoriMoveCpFlag = false;
 	SetTimer(5, 1000, nullptr);	//¶¨Ê±Æ÷5Ö´ĞĞË®Æ½±ê¶¨³ÌĞò
 }
 
@@ -2230,6 +2678,28 @@ void CPage1Dlg::CalibrateHori()
 			return;
 		}
 		g_caliWaitRetry = 0;
+
+		// µÚÒ»ÌË£ºÏÈ´ÓÔ­µãÏòÇ°Éìµ½±ê¶¨Æğµã +5mm£¬×ßµ½Î»Ö®ºó²Å¿ªÊ¼²ÉÑù
+		if (g_horiCaliSeekStart)
+		{
+			if (!R1.HoriMoveCpFlag)
+			{
+				if (!R1.isHoriMove)	// Ö»ÔÚµÚÒ»ÅÄÆô¶¯£¬Ö®ºóÓÉ timer10 ÍÆ½ø
+				{
+					horitemp = kHoriCaliStartMm;
+					R1.HoriMoveCpFlag = false;
+					SetTimer(10, 1, nullptr);
+					std::cout << "CalibrateHori: ´ÓÔ­µãÏòÇ°Éì " << kHoriCaliStartMm
+						<< "mm µ½±ê¶¨Æğµã" << std::endl;
+				}
+				return;	// »¹Ã»µ½Æğµã£¬µÈÏÂÒ»´Î timer5
+			}
+			g_horiCaliSeekStart = false;
+			Sleep(300);	// Í£ÎÈÔÙ²É£¬±ğ°Ñ»¬¿éÓàÕñµ±³ÉÏñËØÁ¿
+			std::cout << "CalibrateHori: ÒÑµ½±ê¶¨Æğµã +" << (R1.HoriOut - kHoriCaliOriginOut)
+				<< "mm£¨HoriOut=" << R1.HoriOut << "£©£¬¿ªÊ¼±ê¶¨" << std::endl;
+		}
+
 		cv::Mat frame;
 		const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
 		Log.OpenFile("HORICALIBRATE", Log.HoriCalibrateFile);
@@ -2250,6 +2720,21 @@ void CPage1Dlg::CalibrateHori()
 			return;
 		}
 		const cv::Point2d fixPt(fixX, fixY);
+
+		// ±¾×éµÄ±ê³ÆÎ»ÖÃ£º+5¡¢+4¡¢¡­¡­¡¢-5£¨Ïà¶ÔÔ­µã£©£¬Ö»ÓÃÓÚÏÔÊ¾ºÍÈÕÖ¾£»calicnt ÊÇ±¾×éÖ®Ç°ÒÑ±êÍêµÄ×éÊı
+		const double posMm = kHoriCaliStartMm - kHoriCaliStepMm * R1.calicnt;
+		// ÄâºÏÒò±äÁ¿£ºÔ­µã 0¡¢ÍùÇ°ÉìÎª¸º£¬²¢´øÉÏ HoriOut ËÙ¶È»ı·ÖµÄ¼ÇÕËÎó²î£º
+		// dep = ±ê¶¨Ô­µã HoriOut - µ±Ç° HoriOut¡£
+		const double depMm = kHoriCaliOriginOut - R1.HoriOut;
+
+		// Î»ÖÃÎÄ×Ö´øÕı¸ººÅ£º+5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5£¨ÓëÈÕÖ¾/ÄâºÏÓÃµÄ dep Ò»Ò»¶ÔÓ¦£©
+		CString posTag(_T("0"));
+		if (std::fabs(posMm) >= 0.5) posTag.Format(_T("%+.0f"), posMm);
+
+		CString caliText;
+		caliText.Format(_T("Ë®Æ½±ê¶¨: Î»ÖÃ %smm (HoriOut=%.2f, dep=%+.0f) µÚ%d/%d×é"),
+			(LPCTSTR)posTag, R1.HoriOut, depMm, R1.calicnt + 1, kHoriCaliGroups);
+		GetDlgItem(IDC_STATIC1)->SetWindowText(caliText);
 
 		for (int i = 0; i < 10; ++i)
 		{
@@ -2282,44 +2767,51 @@ void CPage1Dlg::CalibrateHori()
 			return;
 		}
 		sumx_rmv = removeOutliersIQRSmallSample(sumx);
-		std::cout << "CalibrateHori ±¾ÂÖÓĞĞ§Ñù±¾ " << sumx_rmv.size() << " ¸ö" << std::endl;
+		std::cout << "CalibrateHori µÚ " << (R1.calicnt + 1) << " ×éÓĞĞ§Ñù±¾ " << sumx_rmv.size()
+			<< " ¸ö£¬Î»ÖÃ " << (posMm > 0 ? "+" : "") << posMm << "mm£¨HoriOut=" << R1.HoriOut
+			<< "£¬Òò±äÁ¿=" << depMm << "£©" << std::endl;
 
 		for (int i = 0; i < sumx_rmv.size(); i++)
 		{
 			R1.HoriPoints.push_back(sumx_rmv[i]);
-			R1.HoriDis.push_back(30.0 - R1.HoriOut);
+			R1.HoriDis.push_back(depMm);	// Òò±äÁ¿£ºÔ­µã 0¡¢ÍùÇ°ÉìÎª¸º£¨= kHoriCaliOriginOut - HoriOut£©
 		}
 
+		Log.HoriCalibrateFile << "pos=" << (posMm > 0 ? "+" : "") << posMm
+			<< "mm dep=" << depMm << " out=" << R1.HoriOut << "\n";
 		Log.HoriCalibrateFile << "-----------------------" << "\n";
 		for (int i = 0; i < size(sumx_rmv); i++)
 		{
 			Log.HoriCalibrateFile << sumx_rmv[i] << "\t";
-			Log.HoriCalibrateFile << 30.0 - R1.HoriOut << "\n";
+			Log.HoriCalibrateFile << depMm << "\n";
 		}
-		//pointx.push_back(accumulate(sumx_rmv.begin(), sumx_rmv.end(), 0.0) / sumx_rmv.size());
-		//horidis.push_back(30.0 - R1.HoriOut);
-		
 		sumx.clear();
 		sumx_rmv.clear();
+		Log.CloseFile(Log.HoriCalibrateFile);
 
-		horitemp = -2.0;
+		R1.calicnt++;	// ±¾×é±êÍê£¨calicnt Í¬Ê±¾ö¶¨ÏÂÒ»×éµÄ±ê³ÆÎ»ÖÃ£©
+		if (R1.calicnt >= kHoriCaliGroups)	// ×éÊı¹»ÁËÖ±½ÓÈ¥ÄâºÏ£¬²»ÔÙ¶à×ßÒ»²½
+		{
+			std::cout << "CalibrateHori: ÒÑ±êÍê " << R1.calicnt << " ×é£¨+"
+				<< kHoriCaliStartMm << " ~ "
+				<< (kHoriCaliStartMm - kHoriCaliStepMm * (kHoriCaliGroups - 1))
+				<< "mm£©£¬¿ªÊ¼ÄâºÏ" << std::endl;
+			R1.Hcaliflag = 2;
+			break;
+		}
+
+		horitemp = -kHoriCaliStepMm;	// Íù»ØÊÕ 1mm ±êÏÂÒ»×é£¨Î»ÖÃ +5 ¡ú -5£©
 		R1.isHoriMove = false;// ÖØÖÃË®Æ½ÒÆ¶¯×´Ì¬
 		R1.HoriMoveCpFlag = false;
-		SetTimer(10, 1, nullptr);	//	´¥·¢Ë®Æ½ÒÆ¶¯º¯Êı¶¨Ê±Æ÷	
+		SetTimer(10, 1, nullptr);	//	´¥·¢Ë®Æ½ÒÆ¶¯º¯Êı¶¨Ê±Æ÷
 		R1.Hcaliflag = 1;	//	ÇĞ»»µ½×´Ì¬1µÈ´ıË®Æ½ÒÆ¶¯Ö´ĞĞÍê
-		Log.CloseFile(Log.HoriCalibrateFile);
 		break;
 	}
 	case 1:
 	{
-		if (R1.HoriMoveCpFlag)	//	µÈ´ıË®Æ½ÒÆ¶¯Ö´ĞĞÍê
+		if (R1.HoriMoveCpFlag)	//	µÈ´ıÕâ 1mm µÄÒÆ¶¯Ö´ĞĞÍê
 		{
-			R1.Hcaliflag = 0;	//	ÇĞ»»µ½×´Ì¬0»ñÈ¡µãxºÍ¶ÔÓ¦µÄ¾àÀë
-			R1.calicnt++;
-			if (R1.calicnt >= 10)	//	²âµÃ10×éÊı¾İ
-			{
-				R1.Hcaliflag = 2;
-			}
+			R1.Hcaliflag = 0;	//	»Ø×´Ì¬0£¬±êÏÂÒ»×é£¨Î»ÖÃÓÉ calicnt ¾ö¶¨£©
 		}
 		break;
 	}
@@ -2339,6 +2831,7 @@ void CPage1Dlg::CalibrateHori()
 		std::cout << "CalibrateHori ÄâºÏÍê³É: a=" << R1.Hori_a << ", b=" << R1.Hori_b << std::endl;
 		// ±¾´ÎÄâºÏ½á¹ûÂäÅÌ£¨ÄâºÏÍ¼ + ÏµÊı£©£º¹Øµô³ÌĞòÔÙÆô¶¯£¬Ë®Æ½³õÊ¼/³õÊ¼¸´Î»Ö±½ÓÓÃÕâ´ÎµÄ½á¹û
 		g_horiCaliValid = true;
+		g_horiCaliSeekStart = false;
 		PersistFitImage(L"fit_hori.png");
 		SaveCalibrationData();
 		KillTimer(5);
@@ -2349,6 +2842,18 @@ void CPage1Dlg::CalibrateHori()
 		break;
 	}
 }
+
+// ©¤©¤ ÊúÖ±±ê¶¨µÄÎ»ÖÃÁãµãÓë²ÉÑùµãÎ»£¨Á÷³ÌÓëË®Æ½±ê¶¨Ò»ÖÂ£©©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤©¤
+// Ô­µã = ³õÊ¼¸´Î»(¹éÁã)ºóµÄÎ»ÖÃ£¬Ò²¾ÍÊÇ VertOut = kVertiCaliOriginOut(20mm) ÄÇÒ»´¦¡£
+// °´ÏÂ¡¸ÊúÖ±±ê¶¨¡¹ºóÏÈ°Ñ R1.VertOut ÖÃÎª kVertiCaliOriginOut£¬ÔÙÏòÉÏ×ß kVertiCaliStartMm(5mm)£¬
+// °ÑÄÇÀï¼Ç×÷ +5mm ÔÙ¿ªÊ¼±ê£»Ö®ºóÃ¿ÏòÏÂËõ kVertiCaliStepMm(1mm) Ò»×é ¡ú Î»ÖÃ +5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5mm¡£
+// ÄâºÏÒò±äÁ¿£ºdep = VertOut - kVertiCaliOriginOut£¨Ô­µã 0¡¢ÏòÉÏÎª¸º£¬Óë¾É°æ¿Ú¾¶Ò»ÖÂ£©£¬
+// ¼´ dep = -posMm£¬Í¬Ê±°Ñ VertOut ËÙ¶È»ı·ÖµÄ¼ÇÕËÎó²î´ø½øÄâºÏ¡£
+static const double kVertiCaliOriginOut = 20.0;	// Ô­µã(¹éÁãÎ»)¶ÔÓ¦µÄ VertOut£¬Óë TargetVertOutInitial Ò»ÖÂ
+static const double kVertiCaliStartMm   = 5.0;	// ±ê¶¨Æğµã£ºÔ­µãÉÏ·½ 5mm£¨´Ë´¦Î»ÖÃ¼Ç×÷ +5mm£©
+static const double kVertiCaliStepMm    = 1.0;	// Ö®ºóÃ¿Íù»Ø(ÏòÏÂ)Ëõ 1mm ±êÒ»×é
+static const int    kVertiCaliGroups    = 11;	// ²ÉÑù×éÊı£º+5 ~ -5 ¹² 11 ×é
+static bool         g_vertiCaliSeekStart = false;	// ÕıÔÚ´ÓÔ­µã×ßÏò +5mm Æğµã£ºÕâÒ»ÌËÖ»ÒÆ¶¯¡¢²»²ÉÑù
 
 void CPage1Dlg::OnBnClickedButton18()	//	ÊúÖ±±ê¶¨
 {
@@ -2366,7 +2871,13 @@ void CPage1Dlg::OnBnClickedButton18()	//	ÊúÖ±±ê¶¨
 	//vertidis.clear();
 	R1.VertiDis.clear();
 	R1.VertiPoints.clear();
-	R1.VertOut = 20.0;
+	// Î»ÖÃÁãµã£ºÔ­µã(¹éÁãÎ»)¶ÔÓ¦µÄ VertOut ¹Ì¶¨Îª kVertiCaliOriginOut(20mm)£¬
+	// °´ÏÂ±ê¶¨Ê±ÏÈ°Ñ R1.VertOut Ç¿ÖÆĞ´»Ø¸ÃÖµ£»Ö®ºóÏòÉÏ×ß 5mm µ½ +5mm ÔÙ¿ªÊ¼²ÉÑù£¬
+	// Ã¿Íù»Ø(ÏòÏÂ)Ëõ 1mm ±êÒ»×é£¨Î»ÖÃ +5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5£©¡£
+	R1.VertOut = kVertiCaliOriginOut;
+	g_vertiCaliSeekStart = true;		// µÚÒ»ÌËÏÈÈ¥ +5mm Æğµã£¨ÏòÉÏ×ß 5mm£©
+	R1.isVertiMove = false;			// Çåµô²ĞÁôµÄÒÆ¶¯×´Ì¬£¬·ñÔòÈ¥ÆğµãÄÇÒ»²½Æğ²»À´
+	R1.VertiMoveCpFlag = false;
 	// ±ê¶¨¿ªÊ¼ÏÈÍ£Ô¤ÀÀ£»case 0 È¡Ñù±¾ÆÚ¼ä¶ÀÕ¼¶¨Ê±Æ÷ 13£¬ÊúÖ±ÒÆ¶¯½×¶Î»á»Ö¸´Ô¤ÀÀÒÔ±ãÊµÊ±ÏÔÊ¾
 	PausePreviewTimer(this);
 	SetTimer(5, 1000, nullptr);	//¶¨Ê±Æ÷5Ö´ĞĞ±ê¶¨³ÌĞò
@@ -2712,6 +3223,28 @@ void CPage1Dlg::CalibrateVerti()
 			return;
 		}
 		g_caliWaitRetry = 0;
+
+		// µÚÒ»ÌË£ºÏÈ´ÓÔ­µãÏòÉÏ×ßµ½±ê¶¨Æğµã +5mm£¬×ßµ½Î»Ö®ºó²Å¿ªÊ¼²ÉÑù£¨Í¬Ë®Æ½±ê¶¨£©
+		if (g_vertiCaliSeekStart)
+		{
+			if (!R1.VertiMoveCpFlag)
+			{
+				if (!R1.isVertiMove)	// Ö»ÔÚµÚÒ»ÅÄÆô¶¯£¬Ö®ºóÓÉ timer11 ÍÆ½ø
+				{
+					vertitemp = kVertiCaliStartMm;	// Õı¾àÀë = ÏòÉÏ×ß
+					R1.VertiMoveCpFlag = false;
+					SetTimer(11, 1, nullptr);
+					std::cout << "CalibrateVerti: ´ÓÔ­µãÏòÉÏ×ß " << kVertiCaliStartMm
+						<< "mm µ½±ê¶¨Æğµã" << std::endl;
+				}
+				return;	// »¹Ã»µ½Æğµã£¬µÈÏÂÒ»´Î timer5
+			}
+			g_vertiCaliSeekStart = false;
+			Sleep(300);	// Í£ÎÈÔÙ²É£¬±ğ°Ñ»¬¿éÓàÕñµ±³ÉÏñËØÁ¿
+			std::cout << "CalibrateVerti: ÒÑµ½±ê¶¨Æğµã +" << kVertiCaliStartMm
+				<< "mm£¨VertOut=" << R1.VertOut << "£©£¬¿ªÊ¼±ê¶¨" << std::endl;
+		}
+
 		PausePreviewTimer(this);	// È¡Ñù±¾½×¶Î¶ÀÕ¼Ô¤ÀÀ¶¨Ê±Æ÷£¬±ÜÃâºÍ±ê¶¨ÇÀÖ¡
 		cv::Mat frame;
 		const DWORD settleMs = 150;	// Ã¿´ÎÈ¡Ö¡Ç°µÈ´ı¹Ì¶¨Ê±³¤£¬ÓëÖ¡ÂÊ½âñî£¨Ô­ 8 Ö¡@30fpsÔ¼267ms£©
@@ -2765,68 +3298,69 @@ void CPage1Dlg::CalibrateVerti()
 			return;
 		}
 		sumy_rmv = removeOutliersIQRSmallSample(sumy);
-		std::cout << "CalibrateVerti ±¾ÂÖÓĞĞ§Ñù±¾ " << sumy_rmv.size() << " ¸ö" << std::endl;
 
-		// Ö»È¡±¾ÂÖÕı³£Êı¾İ£¨sumy_rmv ±£³Ö²É¼¯Ë³Ğò£©ÖĞ¼äµÄÁ½¸ö²ÎÓëÄâºÏ£»
-		// ÆäÓàÕı³£Êı¾İÖ»ÓÃÓÚ IQR ÅĞ¶¨£¬²»ÔÙ×÷ÎªÄâºÏµã¡£
-		// Å¼Êı¸öÈ¡ÕıÖĞÁ½¸ö£»ÆæÊı¸öÈ¡ÖĞÎ»Êı¼°ÆäÇ°Ò»¸ö¡£
-		std::vector<double> fitVals;
-		if (sumy_rmv.size() >= 2)
+		// ±¾×éµÄ±ê³ÆÎ»ÖÃ£º+5¡¢+4¡¢¡­¡­¡¢-5£¨Ïà¶ÔÔ­µã£©£¬Ö»ÓÃÓÚÏÔÊ¾ºÍÈÕÖ¾£»calicnt ÊÇ±¾×éÖ®Ç°ÒÑ±êÍêµÄ×éÊı
+		const double posMm = kVertiCaliStartMm - kVertiCaliStepMm * R1.calicnt;
+		// ÄâºÏÒò±äÁ¿£ºÔ­µã 0¡¢ÏòÉÏÎª¸º£¨Óë¾É°æ VertOut - 20 ¿Ú¾¶Ò»ÖÂ£©£¬²¢´øÉÏ VertOut ËÙ¶È»ı·ÖµÄ¼ÇÕËÎó²î£º
+		// dep = µ±Ç° VertOut - ±ê¶¨Ô­µã VertOut = -posMm£¨º¬»ı·ÖÎó²î£©¡£
+		const double depMm = R1.VertOut - kVertiCaliOriginOut;
+
+		// Î»ÖÃÎÄ×Ö´øÕı¸ººÅ£º+5¡¢+4¡¢¡­¡¢0¡¢¡­¡¢-5£¨ÓëÈÕÖ¾/ÄâºÏÓÃµÄ dep Ò»Ò»¶ÔÓ¦£©
+		CString posTag(_T("0"));
+		if (std::fabs(posMm) >= 0.5) posTag.Format(_T("%+.0f"), posMm);
+
+		CString caliText;
+		caliText.Format(_T("ÊúÖ±±ê¶¨: Î»ÖÃ %smm (VertOut=%.2f, dep=%+.0f) µÚ%d/%d×é"),
+			(LPCTSTR)posTag, R1.VertOut, depMm, R1.calicnt + 1, kVertiCaliGroups);
+		GetDlgItem(IDC_STATIC1)->SetWindowText(caliText);
+
+		std::cout << "CalibrateVerti µÚ " << (R1.calicnt + 1) << " ×éÓĞĞ§Ñù±¾ " << sumy_rmv.size()
+			<< " ¸ö£¬Î»ÖÃ " << (posMm > 0 ? "+" : "") << posMm << "mm£¨VertOut=" << R1.VertOut
+			<< "£¬Òò±äÁ¿=" << depMm << "£©" << std::endl;
+
+		for (int i = 0; i < (int)sumy_rmv.size(); i++)
 		{
-			const size_t mid = sumy_rmv.size() / 2;
-			fitVals.push_back(sumy_rmv[mid - 1]);
-			fitVals.push_back(sumy_rmv[mid]);
-			std::cout << "CalibrateVerti ±¾ÂÖÈ¡ÖĞ¼äÁ½¸öÕı³£Êı¾İ: "
-				<< sumy_rmv[mid - 1] << ", " << sumy_rmv[mid]
-				<< "£¨Õı³£Ñù±¾ " << sumy_rmv.size() << " ¸ö£©" << std::endl;
-		}
-		else
-		{
-			fitVals = sumy_rmv;	// Õı³£Ñù±¾²»×ãÁ½¸öÊ±Ö»ÄÜÈ«²¿±£Áô
+			R1.VertiPoints.push_back(sumy_rmv[i]);
+			R1.VertiDis.push_back(depMm);	// Òò±äÁ¿£ºÔ­µã 0¡¢ÏòÉÏÎª¸º£¨= VertOut - Ô­µãVertOut£©
 		}
 
-		for (size_t i = 0; i < fitVals.size(); ++i)
-		{
-			R1.VertiPoints.push_back(fitVals[i]);
-			R1.VertiDis.push_back(R1.VertOut - 20.0);
-		}
-
+		Log.VertiCalibrateFile << "pos=" << (posMm > 0 ? "+" : "") << posMm
+			<< "mm dep=" << depMm << " out=" << R1.VertOut << "\n";
 		Log.VertiCalibrateFile << "-----------------------" << "\n";
-		for (int i = 0; i < size(sumy_rmv); i++)
+		for (int i = 0; i < (int)size(sumy_rmv); i++)
 		{
 			Log.VertiCalibrateFile << sumy_rmv[i] << "\t";
-			Log.VertiCalibrateFile << R1.VertOut - 20.0 << "\n";
+			Log.VertiCalibrateFile << depMm << "\n";
 		}
-		if (fitVals.size() == 2)
-		{
-			Log.VertiCalibrateFile << "middle2\t" << fitVals[0] << "\t"
-				<< fitVals[1] << "\tdist=" << R1.VertOut - 20.0 << "\n";
-		}
-		//pointy.push_back(accumulate(sumy_rmv.begin(), sumy_rmv.end(), 0.0) / sumy_rmv.size());
-		//vertidis.push_back(R1.VertOut - 20.0);
-		
 		sumy.clear();
 		sumy_rmv.clear();
-
-		vertitemp = 1.0;
-		R1.isVertiMove = false;// ÖØÖÃÊúÖ±ÒÆ¶¯×´Ì¬
-		R1.VertiMoveCpFlag = false;
-		SetTimer(11, 1, nullptr);	//	´¥·¢ÊúÖ±ÒÆ¶¯º¯Êı¶¨Ê±Æ÷
-		R1.Vcaliflag = 1;	//	ÇĞ»»µ½×´Ì¬1µÈ´ıÊúÖ±ÒÆ¶¯Ö´ĞĞÍê
-		ResumePreviewTimer(this);	// ÒÆ¶¯½×¶Î»Ö¸´Ô¤ÀÀ£¬ÊµÊ±ÏÔÊ¾ Hough Ö±Ïß
 		Log.CloseFile(Log.VertiCalibrateFile);
+
+		R1.calicnt++;	// ±¾×é±êÍê£¨calicnt Í¬Ê±¾ö¶¨ÏÂÒ»×éµÄ±ê³ÆÎ»ÖÃ£©
+		if (R1.calicnt >= kVertiCaliGroups)	// ×éÊı¹»ÁËÖ±½ÓÈ¥ÄâºÏ£¬²»ÔÙ¶à×ßÒ»²½
+		{
+			std::cout << "CalibrateVerti: ÒÑ±êÍê " << R1.calicnt << " ×é£¨+"
+				<< kVertiCaliStartMm << " ~ "
+				<< (kVertiCaliStartMm - kVertiCaliStepMm * (kVertiCaliGroups - 1))
+				<< "mm£©£¬¿ªÊ¼ÄâºÏ" << std::endl;
+			ResumePreviewTimer(this);
+			R1.Vcaliflag = 2;
+			break;
+		}
+
+		vertitemp = -kVertiCaliStepMm;	// Íù»Ø(ÏòÏÂ)Ëõ 1mm ±êÏÂÒ»×é£¨Î»ÖÃ +5 ¡ú -5£©
+		R1.isVertiMove = false;			// ÖØÖÃÊúÖ±ÒÆ¶¯×´Ì¬
+		R1.VertiMoveCpFlag = false;
+		SetTimer(11, 1, nullptr);		// ´¥·¢ÊúÖ±ÒÆ¶¯º¯Êı¶¨Ê±Æ÷
+		R1.Vcaliflag = 1;	// ÇĞ»»µ½×´Ì¬1µÈ´ıÊúÖ±ÒÆ¶¯Ö´ĞĞÍê
+		ResumePreviewTimer(this);	// ÒÆ¶¯½×¶Î»Ö¸´Ô¤ÀÀ£¬ÊµÊ±ÏÔÊ¾ Hough Ö±Ïß
 		break;
 	 }
 	case 1:
 	{
-		if (R1.VertiMoveCpFlag)	//	µÈ´ıË®Æ½ÒÆ¶¯Ö´ĞĞÍê
+		if (R1.VertiMoveCpFlag)	//	µÈ´ıÕâ 1mm µÄÒÆ¶¯Ö´ĞĞÍê
 		{
-			R1.Vcaliflag = 0;	//	ÇĞ»»µ½×´Ì¬0»ñÈ¡µãxºÍ¶ÔÓ¦µÄ¾àÀë
-			R1.calicnt++;
-			if (R1.calicnt >= 10)	//	²âµÃ10×éÊı¾İ
-			{
-				R1.Vcaliflag = 2;
-			}
+			R1.Vcaliflag = 0;	//	»Ø×´Ì¬0£¬±êÏÂÒ»×é£¨Î»ÖÃÓÉ calicnt ¾ö¶¨£©
 		}
 		break;
 	}
@@ -2858,6 +3392,7 @@ void CPage1Dlg::CalibrateVerti()
 		std::cout << "CalibrateVerti ÄâºÏÍê³É: a=" << R1.Verti_a << ", b=" << R1.Verti_b << std::endl;
 		// ±¾´ÎÄâºÏ½á¹ûÂäÅÌ£¨ÄâºÏÍ¼ + ÏµÊı£©£º¹Øµô³ÌĞòÔÙÆô¶¯£¬ÊúÖ±³õÊ¼/³õÊ¼¸´Î»Ö±½ÓÓÃÕâ´ÎµÄ½á¹û
 		g_vertiCaliValid = true;
+		g_vertiCaliSeekStart = false;
 		PersistFitImage(L"fit_vert.png");
 		SaveCalibrationData();
 		ResumePreviewTimer(this);	// ±ê¶¨½áÊø£¬°´Ô­ÖÜÆÚ»Ö¸´Ô¤ÀÀ
@@ -2957,8 +3492,9 @@ void CPage1Dlg::OnBnClickedButton10()	// Ö±ÏßĞĞ×ß
 }
 
 // ============================================================================
-// ¿ªÊ¼º¸½Ó£º°´ÏÂºóÂÖ×ÓÖ±ÏßÇ°½ø£¬Ê×Ö¡ 87¡ã ½ü´¹Ö±Ïß³¤¶ÈÁ¢Îª±ê×¼£¬
-// Ö®ºóÁ¬Ğø 10 Ö¡¶¼±ÈËü¶Ì¾ÍÍ£³µ
+// ¿ªÊ¼º¸½Ó£º°´ÏÂºóÂÖ×ÓÖ±ÏßÇ°½ø£¬Ê× kWeldRefFrames(5) Ö¡ 87¡ã Ö±Ïß³¤¶È°´´óĞ¡ÅÅĞòÈ¡ÖĞÎ»ÊıÁ¢Îª±ê×¼£»
+// Ö®ºóÄ³Ò»Ö¡³¤¶È¶ÌÓÚÕâ¸öÖĞÎ»Êı£¨= º¸·ì×ßµ½Í·£©¡ú ÔÙÖ±ÏßĞĞ×ß kWeldStopExtraMm(4mm) Í£³µ£¬
+// Î»ÒÆ = ËÙ¶È ¡Á Ê±¼ä£¨ËÙ¶È mm/s ¡Á Ã¿ÅÄ elapsed ÀÛ¼Ó£©
 // °´Å¥ÊÇ¿ª¹ØÊ½µÄ£ºÔÙ°´Ò»´Î = ÊÖ¶¯Í£³µ£¨ÁÙÊ±ÊÕ¹¤²»ÓÃÈ¥µã¼±Í££©
 // ============================================================================
 void CPage1Dlg::OnBnClickedButtonWeldStart()
@@ -2973,6 +3509,11 @@ void CPage1Dlg::OnBnClickedButtonWeldStart()
 	if (R1.califlag != 0)
 	{
 		AfxMessageBox(_T("±ê¶¨ÕıÔÚÔËĞĞ£¬ÇëµÈ±ê¶¨½áÊøºóÔÙ¿ªÊ¼º¸½Ó"));
+		return;
+	}
+	if (g_weldSimRunning.load())
+	{
+		AfxMessageBox(_T("Ä£Äâº¸½ÓÕıÔÚÔËĞĞ£¬ÇëÏÈÍ£Ö¹Ä£Äâº¸½ÓÔÙ¿ªÊ¼º¸½Ó"));
 		return;
 	}
 	// Í£ÅĞÍêÈ«¿¿Í¼Ïñ£ºÃ»ÓĞÊµÊ±»­Ãæ¾ÍÃ»ÓĞÖÕµãÌõ¼ş£¬²»ÔÊĞí¿ª×ß
@@ -3002,9 +3543,28 @@ void CPage1Dlg::OnBnClickedButtonWeldStart()
 	R1.VertiMoveCpFlag = false;
 	R1.HoriMoveCpFlag = false;
 
-	g_weldRefLen = 0.0;	// Ê×Ö¡±ê×¼ÔÚµÚÒ»¸ö tick ÀïÈ¡£¬È¡µ½Ö®Ç°²»ÅĞÍ£
-	g_weldShortCount = 0;
+	g_weldRefLen = 0.0;	// Í£ÅĞ±ê×¼ÓÉÊ× kWeldRefFrames Ö¡°´´óĞ¡ÅÅĞòµÄÖĞÎ»Êı¶¨£¬¶¨ÏÂÀ´Ö®Ç°²»ÅĞÍ£
+	for (int k = 0; k < kWeldRefFrames; ++k)
+		g_weldRefVals[k] = 0.0;
+	g_weldRefGot = 0;
+	g_weldEnding = false;	// »¹Ã»ÅĞµ½¡¸µ½Í·¡¹£¬Ò²²»ÔÚ×ß×îºó 4mm
+	g_weldEndMm = 0.0;
+	g_weldEndLost = false;
+	g_weldEndLen = 0.0;
 	g_weldLostCount = 0;
+	g_weldShortCount = 0;	// Á¬Ğø¡¸¶ÌÓÚ±ê×¼¡¹Ö¡ÊıÇåÁã
+
+	// Á¬Ğø 5 Ö¡Í³¼Æ£¨ÒÑ×¢ÊÍ£¬²»ÔÙ²É¼¯¡¸Ğ¡ÓÚÊ× 5 Ö¡ÖĞÎ»Êı¡¹µÄÁ¬Ğø 5 Ö¡Í¼Ïñ£©£º
+	/*g_weldLowCount = 0;
+	g_weldLowDone = false;
+	g_weldLowSaved = false;
+	for (int k = 0; k < kWeldLowStreak; ++k)
+	{
+		g_weldLowLens[k] = 0.0;
+		g_weldLowSeqs[k] = 0;
+		g_weldLowMs[k] = 0;
+		g_weldLowSkel[k].release();
+	}*/
 
 	// Ç°½ø£ºÁ½ÂÖÍ¬ÏòÍ¬ËÙ¡£LinearV ÓÃ mm/s£¬µ¼³Ì»»Ëã»Ø rps ÕıºÃÓë¡¸Ö±ÏßĞĞ×ß¡¹µÄ W2PSC(1.0) Ò»ÖÂ
 	R1.ClearAllV();
@@ -3025,11 +3585,93 @@ void CPage1Dlg::OnBnClickedButtonWeldStart()
 	SetDlgItemText(IDC_BUTTON_WELD_START, _T("Í£Ö¹º¸½Ó"));
 	SetTimer(18, 20, nullptr);	// 20ms£º»ı·ÖºÍÍ£ÅĞ¶¼¹»Ï¸£¬ÓÖ²»ÊÇÃ¿ÅÄ¶¼Ë¢½çÃæ
 	std::cout << "¿ªÊ¼º¸½Ó: Ö±ÏßĞĞ×ß¿ªÊ¼£¬Æğµã 87¡ã Ö±Ïß³¤¶È " << startLen
-		<< " px£»Ê×Ö¡³¤¶ÈÈ¡µ½ºó×÷Îª±ê×¼£¬Á¬Ğø " << kWeldRefConfirm
-		<< " Ö¡¶ÌÓÚ±ê×¼¼´Í£³µ" << std::endl;
+		<< " px£»ÏÈ²É¼¯Ê× " << kWeldRefFrames << " Ö¡°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êı×÷±ê×¼£¬Ö®ºó¶ÌÓÚ¸ÃÖµ¼´ÅĞµ½Í·£¬"
+		<< "ÔÙÖ±ĞĞ " << kWeldStopExtraMm << " mm Í£³µ" << std::endl;
 }
 
-// ¶¨Ê±Æ÷ 18£ºÀÛ¼ÆĞĞ×ß¾àÀë + Í£ÅĞ
+// ---------------------------------------------------------------------------
+// ¡¸Á¬Ğø kWeldLowStreak(5) Ö¡¶¼¶ÌÓÚÊ× 5 Ö¡ÖĞÎ»Êı¡¹µÄÍ³¼Æ£¨Ö±Ïß³¤¶È + ¹Ç¼ÜÍ¼£©
+//   ¡¾ÒÑ×¢ÊÍÍ£ÓÃ¡¿¿ªÊ¼º¸½Ó²»ÔÙ²É¼¯¡¸Ğ¡ÓÚÊ× 5 Ö¡ÖĞÎ»Êı¡¹µÄÁ¬Ğø 5 Ö¡Í¼Ïñ/¹Ç¼ÜÍ¼£»
+//   ÏÂÃæÁ½¸öº¯ÊıÈÔ±£Áô£¨°üÔÚ #if 0 Àï£©£¬ĞèÒª»Ö¸´Ê±°Ñ #if 0 ºÍ WeldWalkTick/StopWeldWalk ÀïµÄ×¢ÊÍ½â¿ª¡£
+//   Ö»ÔÚÓĞĞÂµÄÊ¶±ğ½á¹ûÊ±Î¹Ò»Ö¡£¨Í¬Ò»Ö¡±»¶¨Ê±Æ÷ÖØ¸´È¡µ½²»ËãĞÂÖ¡£©£»
+//   ÖĞÍ¾Ö»ÒªÓĞÒ»Ö¡²»¶ÌÓÚ±ê×¼£¬ÒÑ²Éµ«²»Âú 5 Ö¡µÄÕâÒ»×éÖ±½Ó×÷·Ï ¡ª¡ª ÏÂÒ»Ö¡´ÓµÚ 1 ¸ñ¸²¸ÇĞ´Èë£»
+//   ´ÕÂú 5 Ö¡¾Í¶¨×¡²»ÔÙ¸²¸Ç£¬Í£³µÊ±Õû×éÂäµ½ CaliData\weld_low\¡£
+//   Ö»×ö¼ÇÂ¼£¬²»²ÎÓëÍ£ÅĞ£¨Í£ÅĞÈÔÊÇµ¥Ö¡¶ÌÓÚ±ê×¼¾Í½ø×îºó kWeldStopExtraMm£©¡£
+// ---------------------------------------------------------------------------
+#if 0
+static std::string WidePathToUtf8(const std::wstring& w)
+{
+	if (w.empty()) return std::string();
+	const int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
+	if (n <= 0) return std::string();
+	std::string out(static_cast<size_t>(n), '\0');
+	::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &out[0], n, nullptr, nullptr);
+	return out;
+}
+
+static void WeldLowStreakFeed(bool haveLen, double len)
+{
+	if (!haveLen || g_weldRefLen <= 0.5) { g_weldLowCount = 0; return; }		// ±ê×¼»¹Ã»¶¨ÏÂÀ´ / ±¾Ö¡Ã»Á¿µ½
+	if (g_weldLowDone) return;												// ÒÑ´ÕÂúÒ»×é£¬ºóÃæµÄÖ¡²»ÔÙ¸²¸Ç
+	if (!(len < g_weldRefLen - kWeldRefTol)) { g_weldLowCount = 0; return; }	// ±»´ò¶Ï£º²»Âú 5 Ö¡µÄÕâ×é×÷·Ï
+
+	const int i = g_weldLowCount;
+	if (i < 0 || i >= kWeldLowStreak) { g_weldLowCount = 0; return; }
+
+	// Ğ´µÚ i ¸ñ£ºÕâÒ»ÂÖÇ°ÃæÃ»´ÕÂúµÄÄÚÈİ¾Í´Ë±»¸²¸Ç
+	g_weldLowLens[i] = len;
+	g_weldLowSeqs[i] = g_weldSeq;
+	g_weldLowMs[i] = GetTickCount();
+	{
+		std::lock_guard<std::mutex> rk(g_procResultLock);
+		if (!g_procSkel.empty()) g_procSkel.copyTo(g_weldLowSkel[i]);
+		else g_weldLowSkel[i].release();
+	}
+	++g_weldLowCount;
+
+	if (g_weldLowCount < kWeldLowStreak) return;	// »¹Ã»Âú 5 Ö¡£¬µÈÏÂÒ»Ö¡
+
+	g_weldLowDone = true;
+	double mn = g_weldLowLens[0], mx = g_weldLowLens[0], sum = 0.0;
+	std::cout << "¿ªÊ¼º¸½Ó: Á¬Ğø " << kWeldLowStreak << " Ö¡¶ÌÓÚ±ê×¼ " << g_weldRefLen << " px£¬ÖğÖ¡³¤¶È:";
+	for (int k = 0; k < kWeldLowStreak; ++k)
+	{
+		std::cout << " " << g_weldLowLens[k];
+		if (g_weldLowLens[k] < mn) mn = g_weldLowLens[k];
+		if (g_weldLowLens[k] > mx) mx = g_weldLowLens[k];
+		sum += g_weldLowLens[k];
+	}
+	std::cout << " px£¨min " << mn << " / avg " << (sum / kWeldLowStreak)
+		<< " / max " << mx << "£©£¬¹Ç¼ÜÍ¼Í£³µÊ±±£´æ" << std::endl;
+}
+
+// Í£³µÊ±ÂäÅÌ£¨Ö»Ğ´Ò»´Î£©£ºCaliData\weld_low\weld_low_1..5_<³¤¶È>px.png
+static void SaveWeldLowStreak()
+{
+	if (!g_weldLowDone || g_weldLowSaved) return;
+	g_weldLowSaved = true;
+	if (!kWeldLowSaveImg) return;
+
+	const std::wstring dir = GetCaliDirW() + L"\\weld_low";
+	::CreateDirectoryW(dir.c_str(), nullptr);
+
+	int saved = 0;
+	for (int k = 0; k < kWeldLowStreak; ++k)
+	{
+		if (g_weldLowSkel[k].empty()) continue;
+		wchar_t fname[64] = { 0 };
+		swprintf_s(fname, L"weld_low_%d_%.1fpx.png", k + 1, g_weldLowLens[k]);
+		const std::wstring path = dir + L"\\" + fname;
+		if (cv::imwrite(WidePathToUtf8(path), g_weldLowSkel[k])) ++saved;
+	}
+	std::cout << "¿ªÊ¼º¸½Ó: Á¬Ğø " << kWeldLowStreak << " Ö¡¹Ç¼ÜÍ¼ÒÑ±£´æ " << saved
+		<< " ÕÅ£¨" << WidePathToUtf8(dir) << "£©" << std::endl;
+}
+#endif	// ÒÑ×¢ÊÍ£ºÁ¬Ğø 5 Ö¡¶ÌÓÚ±ê×¼Í¼ÏñµÄ²É¼¯/±£´æ
+
+// ¶¨Ê±Æ÷ 18£ºÀÛ¼ÆĞĞ×ß¾àÀë + ÅĞÍ£
+//   ÅĞÍ£¹æÔò¼ûÎÄ¼şÉÏÃæ³£Á¿ÇøµÄËµÃ÷£ºÊ× 5 Ö¡°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êıµ±±ê×¼£»Ö®ºóÄ³Ò»Ö¡¶ÌÓÚ±ê×¼ = º¸·ìµ½Í·£¬
+//   ´ÓÄÇÒ»¿ÌÆğÔÙ×ß kWeldStopExtraMm(4mm) ²ÅÕæÕıÍ£³µ£¬Î»ÒÆ°´ ËÙ¶È ¡Á elapsed ÖğÅÄÀÛ¼Ó¡£
 void CPage1Dlg::WeldWalkTick()
 {
 	if (!g_weldRunning.load())
@@ -3042,72 +3684,168 @@ void CPage1Dlg::WeldWalkTick()
 	double elapsed = (double)(DWORD)(now - m_weldLastTick) / 1000.0;	// ÎŞ·ûºÅÏà¼õ£¬49.7 Ìì»ØÈÆÒ²°²È«
 	m_weldLastTick = now;
 	if (elapsed > 0.5) elapsed = 0.5;	// ÏûÏ¢¶ÓÁĞ¿¨¶ÙÊ±±ğ°Ñ X0 Ò»ÏÂÌøºÜÔ¶
-	X0 += R1.LinearV[Left] * elapsed;	// Óë StartLineSequence Í¬Ò»¿Ú¾¶£¬Ö»ÓÃÓÚ×´Ì¬À¸ÏÔÊ¾
+
+	// ĞĞ×ßËÙ¶È(mm/s)£ºÓë StartLineSequence / X0 »ı·ÖÍ¬Ò»¿Ú¾¶£¬×îºó 4mm Ò²ÓÃËüËãÎ»ÒÆ
+	const double speed = R1.LinearV[Left];
+	X0 += speed * elapsed;	// Óë StartLineSequence Í¬Ò»¿Ú¾¶£¬Ö»ÓÃÓÚ×´Ì¬À¸ÏÔÊ¾
 
 	// »­ÃæÃ»ÔÚ¸üĞÂ£¨Ô¤ÀÀÃ»¿ª / ±»±ğµÄÁ÷³ÌÍ£µô£©£º²»ÄÜ°´¡¸¼ì²»µ½Ïßµ½Í·¡¹´¦Àí£¬µ¥¶ÀÍ£
 	long long seq = 0;
 	double len = 0.0;
 	const bool haveLen = GetLatestVert87Len(len, &seq);
-	if (seq != g_weldSeq)
+	const bool newResult = (seq != g_weldSeq);	// Í¬Ò»Ö¡±»¶¨Ê±Æ÷ÖØ¸´È¡µ½²»ËãĞÂµÄÒ»Ö¡
+	if (newResult)
 	{
 		g_weldSeq = seq;
 		g_weldFrameMs = now;
+		// WeldLowStreakFeed(haveLen, len);	// ÒÑ×¢ÊÍ£º²»ÔÙ²É¼¯¡¸Á¬Ğø 5 Ö¡¶ÌÓÚ±ê×¼¡¹µÄÍ¼Ïñ/¹Ç¼ÜÍ¼
+
+		// 1) ÅĞÍ££ºÖ»ÔÚÊ¶±ğ½á¹ûĞòºÅ seq ±ä»¯£¨ÕæÕıÀ´ÁËĞÂµÄÒ»Ö¡£©Ê±²Å×ö ¡ª¡ª
+		//    Ê× 5 Ö¡²É±ê×¼¡¢Ö®ºóÃ¿Ö¡±ÈÒ»´Î³¤¶È¡¢¼ì²»µ½ÏßµÄÁ¬ĞøÖ¡¼ÆÊı£¬È«²¿°´¡¸Ö¡¡¹Ëã£¬
+		//    Í¬Ò»½á¹û±» 20ms ¶¨Ê±Æ÷ÖØ¸´È¡µ½µÄÄÇĞ©ÅÄÖ±½ÓÌø¹ı£»·ñÔò 1 Ö¡»á±»µ±³É 5 Ö¡ÓÃ£¬
+		//    ±ê×¼ºÍ¡¸Á¬Ğø kWeldLostConfirm Ö¡¡¹¶¼»á±»ÖØ¸´¶ÁÊıÌáÇ°´ÕÂú¡£
+		if (!g_weldEnding)
+		{
+			if (haveLen)
+			{
+				g_weldLostCount = 0;
+				if (g_weldRefGot < kWeldRefFrames)
+				{
+					// Ê× kWeldRefFrames Ö¡£ºÖ»²É¼¯£¬°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êı×÷±ê×¼£¬Õâ¼¸Ö¡¶¼²»²ÎÓëÅĞÍ£
+					g_weldRefVals[g_weldRefGot] = len;
+					++g_weldRefGot;
+					if (g_weldRefGot >= kWeldRefFrames)
+					{
+						g_weldRefLen = MedianOfSamples(g_weldRefVals, kWeldRefFrames);	// Ê× 5 Ö¡°´´óĞ¡ÅÅĞòÈ¡ÖĞÎ»Êı£¬Ö®ºó°´ËüÅĞÍ£
+						std::cout << "¿ªÊ¼º¸½Ó: Ê× " << kWeldRefFrames << " Ö¡ 87¡ã Ö±Ïß³¤¶È°´´óĞ¡ÅÅĞòÈ¡ÖĞÎ»Êı "
+							<< g_weldRefLen << " px£¬×÷Îª±¾´ÎĞĞ×ßµÄ±ê×¼" << std::endl;
+					}
+				}
+				else if (len < g_weldRefLen - kWeldRefTol)
+				{
+					// µ±Ç°Ö¡¶ÌÓÚÊ× 5 Ö¡ÖĞÎ»Êı£ºÀÛ¼ÆÁ¬ĞøÖ¡Êı£¬Âú kWeldShortConfirm(x) Ö¡²ÅÅĞµ½Í·
+					++g_weldShortCount;
+					if (g_weldShortCount >= kWeldShortConfirm)
+					{
+						// Á¬Ğø x Ö¡¶¼¶ÌÓÚ±ê×¼ -> º¸·ìµ½Í·¡£²»Í£³µ£¬ÏÈ½øÈë¡¸ÔÙ×ß 4mm¡¹½×¶Î
+						g_weldEnding = true;
+						g_weldEndLost = false;
+						g_weldEndMm = 0.0;
+						g_weldEndLen = len;
+						std::cout << "¿ªÊ¼º¸½Ó: Á¬Ğø " << g_weldShortCount << " Ö¡¶ÌÓÚ±ê×¼ "
+							<< g_weldRefLen << " px£¨±¾Ö¡ " << len << " px£©£¬ÅĞµ½Í·£»ÔÙÖ±ĞĞ "
+							<< kWeldStopExtraMm << " mm Í£³µ" << std::endl;
+					}
+					else
+					{
+						std::cout << "¿ªÊ¼º¸½Ó: 87¡ã ³¤¶È " << len << " px ¶ÌÓÚ±ê×¼ " << g_weldRefLen
+							<< " px£¬Á¬ĞøµÚ " << g_weldShortCount << "/" << kWeldShortConfirm
+							<< " Ö¡" << std::endl;
+					}
+				}
+				else
+				{
+					// ²»¶ÌÓÚ±ê×¼£ºÁ¬Ğø¼ÆÊıÇåÁã£¬ÏÂ´Î¶ÌÓÚ±ê×¼´ÓµÚ 1 Ö¡ÖØĞÂÊı
+					if (g_weldShortCount > 0)
+					{
+						std::cout << "¿ªÊ¼º¸½Ó: 87¡ã ³¤¶È " << len << " px »Øµ½±ê×¼ " << g_weldRefLen
+							<< " px ¼°ÒÔÉÏ£¬Á¬Ğø¶ÌÓÚ±ê×¼¼ÆÊı " << g_weldShortCount
+							<< " ÇåÁã" << std::endl;
+						g_weldShortCount = 0;
+					}
+				}
+			}
+			else
+			{
+				// ±¾Ö¡Ã»Á¿µ½ 87¡ã Ö±Ïß£º²»Ëã¡¸¶ÌÓÚ±ê×¼¡¹£¬¶ÌÓÚ±ê×¼µÄÁ¬Ğø¼ÆÊıÇåÁã
+				g_weldShortCount = 0;
+				// ÕûÌõ·ì¶¼¿´²»µ½ÁË£ºÍ¬ÑùËã¡¸µ½Í·¡¹£¬Ö»ÊÇÒªÁ¬Ğø kWeldLostConfirm Ö¡È·ÈÏ
+				if (g_weldRefGot >= kWeldRefFrames)
+				{
+					++g_weldLostCount;
+					if (g_weldLostCount >= kWeldLostConfirm)
+					{
+						g_weldEnding = true;
+						g_weldEndLost = true;
+						g_weldEndMm = 0.0;
+						g_weldEndLen = 0.0;
+						std::cout << "¿ªÊ¼º¸½Ó: Á¬Ğø " << g_weldLostCount
+							<< " Ö¡¼ì²»µ½ 87¡ã Ö±Ïß£¬ÅĞµ½Í·£»ÔÙÖ±ĞĞ " << kWeldStopExtraMm
+							<< " mm Í£³µ" << std::endl;
+					}
+				}
+			}
+		}
 	}
 	else if ((DWORD)(now - g_weldFrameMs) > 3000)
 	{
+		// Í¬Ò»½á¹û³¬¹ı 3 ÃëÃ»¸üĞÂ£¨Ô¤ÀÀÃ»¿ª / ±»±ğµÄÁ÷³ÌÍ£µô£©£º²»ÄÜµ±¡¸¼ì²»µ½Ïßµ½Í·¡¹£¬µ¥¶ÀÍ£
 		StopWeldWalk();
 		AfxMessageBox(_T("º¸½ÓÍ£Ö¹£º3 ÃëÃ»ÓĞĞÂµÄÊ¶±ğ½á¹û£¨Í¼ÏñÔ¤ÀÀÃ»ÔÚÅÜ£¿£©£¬\nÒÑÍ£Ö¹ĞĞ×ßÒÔÃâÃ¤×ß¡£"));
 		return;
 	}
 
-	if (haveLen)
+	// 2) ÒÑÅĞµ½¡¸µ½Í·¡¹£ºÎ»ÒÆ = ËÙ¶È ¡Á Ê±¼ä£¬ÀÛ¼Óµ½ kWeldStopExtraMm ¾ÍÍ£³µ
+	//    £¨ÕâÒ»¶Î°´Ê±¼äÖğÅÄ»ı·Ö£¬²»ÊÜ newResult ÏŞÖÆ£º¶ÁÊıÍ£ÁËÒ²Òª¿¿Ê±¼ä×ßÂú×îºó 4mm£©
+	if (g_weldEnding)
 	{
-		g_weldLostCount = 0;
-		if (g_weldRefLen <= 0.5)
-		{
-			// Ê×Ö¡£º×÷Îª±¾´ÎĞĞ×ßµÄ±ê×¼£¬ÕâÒ»Ö¡²»²ÎÓëÅĞÍ£
-			g_weldRefLen = len;
-			g_weldShortCount = 0;
-			std::cout << "¿ªÊ¼º¸½Ó: Ê×Ö¡ 87¡ã Ö±Ïß³¤¶È " << g_weldRefLen
-				<< " px£¬×÷Îª±¾´ÎĞĞ×ßµÄ±ê×¼" << std::endl;
-		}
+		if (speed > 1e-6)
+			g_weldEndMm += speed * elapsed;		// ËÙ¶È(mm/s) ¡Á ÕâÒ»ÅÄµÄÊ±¼ä(s)
 		else
-		{
-			g_weldShortCount = (len < g_weldRefLen - kWeldRefTol)
-				? (g_weldShortCount + 1) : 0;
-		}
-	}
-	else
-	{
-		if (g_weldRefLen > 0.5) g_weldShortCount = 0;	// Ê×Ö¡»¹Ã»È¡µ½Ê±²»ÖØÖÃ£¬¼ÌĞøµÈ
-		++g_weldLostCount;	// ¼ì²»µ½Ò²Ëã¡¸µ½Í·¡¹£¬Í¬ÑùÒªÁ¬ĞøÈ·ÈÏ
-	}
+			g_weldEndMm = kWeldStopExtraMm;		// ËÙ¶ÈµôÁË£¨Òì³££©£º°´×ßÂú´¦Àí£¬±ğÍ£²»ÏÂÀ´
 
-	if (g_weldShortCount >= kWeldRefConfirm || g_weldLostCount >= kWeldLostConfirm)
-	{
-		const bool lost = (g_weldLostCount >= kWeldLostConfirm);
-		const double lastLen = len;
-		const double refLen = g_weldRefLen;
-		const int shortCount = g_weldShortCount;
-		StopWeldWalk();
-		if (lost)
+		if (g_weldEndMm >= kWeldStopExtraMm)
 		{
-			AfxMessageBox(_T("º¸½Ó½áÊø£ºÁ¬Ğø¶àÖ¡¼ì²»µ½ 87¡ã Ö±Ïß£¬ÒÑÍ£Ö¹ĞĞ×ß¡£"));
-		}
-		else
-		{
+			const double travel = g_weldEndMm;
+			const bool lost = g_weldEndLost;
+			const double endLen = g_weldEndLen;
+			const double refLen = g_weldRefLen;
+			StopWeldWalk();
 			CString msg;
-			msg.Format(_T("º¸½Ó½áÊø£º87¡ã Ö±Ïß³¤¶ÈÁ¬Ğø %d Ö¡¶ÌÓÚÊ×Ö¡µÄ %.1f px")
-				_T("£¨µ±Ç° %.1f px£©£¬ÒÑÍ£Ö¹ĞĞ×ß¡£"),
-				shortCount, refLen, lastLen);
+			if (lost)
+			{
+				msg.Format(_T("º¸½Ó½áÊø£ºÁ¬Ğø %d Ö¡¼ì²»µ½ 87¡ã Ö±ÏßÅĞµ½Í·£¬")
+					_T("ÓÖÖ±ĞĞÁË %.2f mm£¨Éè¶¨ %.1f mm£©£¬ÒÑÍ£Ö¹ĞĞ×ß¡£"),
+					kWeldLostConfirm, travel, kWeldStopExtraMm);
+			}
+			else
+			{
+				msg.Format(_T("º¸½Ó½áÊø£ºÁ¬Ğø %d Ö¡ 87¡ã Ö±Ïß³¤¶È¶ÌÓÚÊ× %d Ö¡ÖĞÎ»Êı %.1f px£¨Ä©Ö¡ %.1f px£©£¬")
+					_T("ÓÖÖ±ĞĞÁË %.2f mm£¨Éè¶¨ %.1f mm£©£¬ÒÑÍ£Ö¹ĞĞ×ß¡£"),
+					kWeldShortConfirm, kWeldRefFrames, refLen, endLen, travel, kWeldStopExtraMm);
+			}
+			/* ÒÑ×¢ÊÍ£º²»ÔÙ²É¼¯¡¸Á¬Ğø 5 Ö¡¶ÌÓÚ±ê×¼¡¹µÄÍ¼Ïñ£¬µ¯´°ÀïÒ²²»ÔÙ¸½´øÄÇ×é³¤¶È
+			if (g_weldLowDone)
+			{
+				CString lows;
+				for (int k = 0; k < kWeldLowStreak; ++k)
+				{
+					CString one;
+					one.Format(_T("%s%.1f"), (k == 0) ? _T("") : _T(" / "), g_weldLowLens[k]);
+					lows += one;
+				}
+				CString tail;
+				tail.Format(_T("\n\nµ½Í·ºóÁ¬Ğø %d Ö¡³¤¶È£º%s px"), kWeldLowStreak, (LPCTSTR)lows);
+				if (kWeldLowSaveImg && g_weldLowSaved)
+					tail += _T("\n¹Ç¼ÜÍ¼ÒÑ´æ CaliData\\weld_low\\");
+				msg += tail;
+			}*/
 			AfxMessageBox(msg);
+			return;
 		}
-		return;
 	}
 
-	char dat[100];
-	std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f",
-		R1.AngleOut, R1.VertOut, R1.HoriOut, X0);
+	char dat[160];
+	if (g_weldEnding)
+		std::snprintf(dat, sizeof(dat),
+			"Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f\nWeldEnd:%.2f/%.1fmm",
+			R1.AngleOut, R1.VertOut, R1.HoriOut, X0, g_weldEndMm, kWeldStopExtraMm);
+	else if (g_weldRefGot >= kWeldRefFrames)
+		std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f\nWeldShort:%d/%d",
+			R1.AngleOut, R1.VertOut, R1.HoriOut, X0, g_weldShortCount, kWeldShortConfirm);
+	else
+		std::snprintf(dat, sizeof(dat), "Angle:%.2f\nVertDis:%.2f\nHoriDis:%.2f\nX0:%.2f",
+			R1.AngleOut, R1.VertOut, R1.HoriOut, X0);
 	m_static1 = dat;
 	GetDlgItem(IDC_STATIC1)->SetWindowText(m_static1);
 }
@@ -3116,15 +3854,202 @@ void CPage1Dlg::WeldWalkTick()
 void CPage1Dlg::StopWeldWalk()
 {
 	g_weldRunning.store(false);
+	// SaveWeldLowStreak();	// ÒÑ×¢ÊÍ£º²»ÔÙ±£´æ¡¸Á¬Ğø 5 Ö¡¶ÌÓÚ±ê×¼¡¹µÄ¹Ç¼ÜÍ¼
 	g_weldRefLen = 0.0;
-	g_weldShortCount = 0;
+	for (int k = 0; k < kWeldRefFrames; ++k)
+		g_weldRefVals[k] = 0.0;
+	g_weldRefGot = 0;
+	g_weldEnding = false;
+	g_weldEndMm = 0.0;
+	g_weldEndLost = false;
+	g_weldEndLen = 0.0;
 	g_weldLostCount = 0;
+	g_weldShortCount = 0;
 	KillTimer(18);
 	R1.ClearAllV();
 	R1.V2PSC();
 	Port1.MotorCtrl(R1.PSC[0], R1.PSC[1], R1.PSC[2], R1.PSC[3]);
 	SetDlgItemText(IDC_BUTTON_WELD_START, _T("¿ªÊ¼º¸½Ó"));
 	std::cout << "¿ªÊ¼º¸½Ó: ÒÑÍ£³µ£¬X0=" << X0 << std::endl;
+}
+
+// ---------------------------------------------------------------------------
+// Ä£Äâº¸½Ó£¨¶¨Ê±Æ÷ 19£©£ºÓÃÊÓÆµÎÄ¼şÅÜºÍ¡¸¿ªÊ¼º¸½Ó¡¹Í¬Ò»Ì× 87¡ã Ö±Ïß³¤¶ÈÊ¶±ğ£¬
+//   Ê× kWeldRefFrames(5) Ö¡°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êı×÷±ê×¼£»Ö®ºó±ØĞë¡¸Á¬Ğø kWeldLostConfirm(10) Ö¡
+//   ¶¼ÑÏ¸ñ¶ÌÓÚ¸Ã±ê×¼¡¹²ÅÅĞ¶¨ÒÑµ½Á÷Ë®¿×¸½½ü ¡ª¡ª Í£Ö¹ÊÓÆµ£¨¹Ø timer14£©²¢µ¯´°ÌáÊ¾£»
+//   ÖĞÍ¾Ö»ÒªÓĞÒ»Ö¡²»¶ÌÓÚ±ê×¼£¨»òÃ»Á¿µ½ 87¡ã Ö±Ïß£©£¬Á¬Ğø¼ÆÊı¾ÍÇåÁãÖØÀ´¡£
+//   Ö»×öÊ¶±ğºÍÅĞÍ££¬²»Çı¶¯ÈÎºÎµç»ú / Ğ¡³µ£»²»Ğ´¹Ç¼ÜÍ¼¡¢²»ËãĞĞ×ß¾àÀë¡£
+// ---------------------------------------------------------------------------
+void CPage1Dlg::WeldSimTick()
+{
+	if (!g_weldSimRunning.load())
+	{
+		KillTimer(19);
+		return;
+	}
+
+	DWORD now = GetTickCount();
+	long long seq = 0;
+	double len = 0.0;
+	const bool haveLen = GetLatestVert87Len(len, &seq);
+
+	if (seq == g_weldSimSeq)
+	{
+		// Í¬Ò»Ö¡±»¶¨Ê±Æ÷ÖØ¸´È¡µ½²»ËãĞÂµÄÒ»Ö¡£»³¤Ê±¼äÃ»ÓĞĞÂ½á¹û = ÊÓÆµ²¥Íê»ò±»Í£µô
+		if ((DWORD)(now - g_weldSimFrameMs) > kWeldSimLostMs)
+		{
+			CString endMsg;
+			endMsg.Format(_T("Ä£Äâº¸½Ó½áÊø£ºÊÓÆµÒÑ²¥Íê»òÒÑÍ£Ö¹£¬Î´¼ì²âµ½Á¬Ğø %d Ö¡¶ÌÓÚÊ× %d Ö¡ÖĞÎ»Êı¡£"),
+				kWeldLostConfirm, kWeldRefFrames);
+			StopWeldSim(false);
+			AfxMessageBox(endMsg);
+		}
+		return;
+	}
+	g_weldSimSeq = seq;
+	g_weldSimFrameMs = now;
+
+	if (g_weldSimRefGot < kWeldRefFrames)
+	{
+		// Ê× kWeldRefFrames Ö¡ÓĞĞ§³¤¶È£ºÖ»²É¼¯£¬°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êıµ±±ê×¼£¬²»ÅĞÍ£
+		if (haveLen)
+		{
+			g_weldSimRefVals[g_weldSimRefGot] = len;
+			++g_weldSimRefGot;
+			if (g_weldSimRefGot >= kWeldRefFrames)
+			{
+				g_weldSimRefLen = MedianOfSamples(g_weldSimRefVals, kWeldRefFrames);
+				std::cout << "Ä£Äâº¸½Ó: Ê× " << kWeldRefFrames << " Ö¡ 87¡ã Ö±Ïß³¤¶È°´´óĞ¡ÅÅĞòÈ¡ÖĞÎ»Êı "
+					<< g_weldSimRefLen << " px£¬×÷Îª±¾´ÎÊÓÆµ»Ø·ÅµÄ±ê×¼" << std::endl;
+			}
+		}
+	}
+	else if (haveLen && len < g_weldSimRefLen - kWeldRefTol)
+	{
+		// ±¾Ö¡¶ÌÓÚÊ× 5 Ö¡ÖĞÎ»Êı£ºÀÛ¼ÆÁ¬ĞøÖ¡Êı£¬Ã»µ½ kWeldLostConfirm Ö¡²»Í£
+		++g_weldSimLowCount;
+		if (g_weldSimLowCount >= kWeldLostConfirm)
+		{
+			const double refLen = g_weldSimRefLen;
+			std::cout << "Ä£Äâº¸½Ó: Á¬Ğø " << g_weldSimLowCount << " Ö¡¶ÌÓÚ±ê×¼ " << refLen
+				<< " px£¨±¾Ö¡ " << len << " px£¬Ê× " << kWeldRefFrames
+				<< " Ö¡ÖĞÎ»Êı£©£¬ÒÑµ½Á÷Ë®¿×¸½½ü£¬Í£Ö¹ÊÓÆµ" << std::endl;
+			StopWeldSim(true);
+			AfxMessageBox(_T("ÒÑµ½Á÷Ë®¿×¸½½ü"));
+			return;
+		}
+	}
+	else
+	{
+		// ÕâÒ»Ö¡²»¶ÌÓÚ±ê×¼£¨»ò±¾Ö¡Ã»Á¿µ½ 87¡ã Ö±Ïß£©£ºÁ¬Ğø¼ÆÊıÇåÁã£¬ÖØĞÂÊı
+		if (g_weldSimLowCount > 0)
+			std::cout << "Ä£Äâº¸½Ó: Á¬Ğø¼ÆÊı´ò¶Ï£¨±¾Ö¡ " << (haveLen ? len : -1.0)
+				<< " px£¬±ê×¼ " << g_weldSimRefLen << " px£©£¬´Ó 0 ÖØĞÂÊı" << std::endl;
+		g_weldSimLowCount = 0;
+	}
+
+	CString info;
+	if (g_weldSimRefGot < kWeldRefFrames)
+		info.Format(_T("Ä£Äâº¸½Ó: ²É±ê×¼ %d/%d  len=%.1fpx"),
+			g_weldSimRefGot, kWeldRefFrames, haveLen ? len : 0.0);
+	else
+		info.Format(_T("Ä£Äâº¸½Ó: len=%.1fpx / ±ê×¼ %.1fpx  ¶ÌÓÚ±ê×¼Á¬Ğø %d/%d"),
+			haveLen ? len : 0.0, g_weldSimRefLen, g_weldSimLowCount, kWeldLostConfirm);
+	GetDlgItem(IDC_STATIC1)->SetWindowText(info);
+}
+
+// Í£Ö¹Ä£Äâº¸½Ó£º¹ØÅĞÍ£¶¨Ê±Æ÷ºÍÊÓÆµ»Ø·Å¶¨Ê±Æ÷£»²»Åöµç»ú
+void CPage1Dlg::StopWeldSim(bool reached)
+{
+	g_weldSimRunning.store(false);
+	KillTimer(19);
+	KillTimer(14);	// Í£Ö¹ÊÓÆµ£ºtimer14 ¾ÍÊÇÊÓÆµ»Ø·Å£¨¶ÁÖ¡ + Í¶µİÊ¶±ğ + ÌùÍ¼£©
+	g_weldSimSeq = -1;
+	g_weldSimFrameMs = 0;
+	g_weldSimRefLen = 0.0;
+	for (int k = 0; k < kWeldRefFrames; ++k)
+		g_weldSimRefVals[k] = 0.0;
+	g_weldSimRefGot = 0;
+	g_weldSimLowCount = 0;
+	SetDlgItemText(IDC_BUTTON_WELD_SIM, _T("Ä£Äâº¸½Ó"));
+	GetDlgItem(IDC_STATIC1)->SetWindowText(reached
+		? _T("Ä£Äâº¸½Ó: ÒÑµ½Á÷Ë®¿×¸½½ü£¬ÊÓÆµÒÑÍ£Ö¹")
+		: _T("Ä£Äâº¸½Ó: ÒÑÍ£Ö¹"));
+	std::cout << (reached ? "Ä£Äâº¸½Ó: ÒÑµ½Á÷Ë®¿×¸½½ü£¬ÊÓÆµÒÑÍ£Ö¹" : "Ä£Äâº¸½Ó: ÒÑÍ£Ö¹ÊÓÆµ")
+		<< std::endl;
+}
+
+void CPage1Dlg::OnBnClickedButtonWeldSim()
+{
+	if (g_weldSimRunning.load())
+	{
+		StopWeldSim(false);	// ÔÙ°´Ò»´Î = ÊÖ¶¯Í£Ö¹
+		return;
+	}
+	if (g_weldRunning.load())
+	{
+		AfxMessageBox(_T("º¸½ÓĞĞ×ßÕıÔÚÔËĞĞ£¬ÇëÏÈÍ£Ö¹º¸½ÓÔÙ×öÄ£Äâº¸½Ó"));
+		return;
+	}
+	if (R1.califlag != 0)
+	{
+		AfxMessageBox(_T("±ê¶¨ÕıÔÚÔËĞĞ£¬ÇëµÈ±ê¶¨½áÊøºóÔÙ×öÄ£Äâº¸½Ó"));
+		return;
+	}
+
+	// ÓÃÄÄ¸öÊÓÆµ£ºÖ®Ç°ÓÃ¡¸ÊÓÆµ¼ÓÔØ¡¹Ñ¡¹ıÇÒÎÄ¼ş»¹ÔÚ¾ÍÖ±½ÓÖØ²¥£»·ñÔòµ¯¿òÑ¡Ò»¸ö
+	if (g_videoFilePath.empty() ||
+		::GetFileAttributesA(g_videoFilePath.c_str()) == INVALID_FILE_ATTRIBUTES)
+	{
+		CFileDialog dlg(TRUE, NULL, NULL,
+			OFN_HIDEREADONLY | OFN_FILEMUSTEXIST,
+			_T("ÊÓÆµÎÄ¼ş (*.avi;*.mp4;*.mov;*.mkv;*.wmv)|*.avi;*.mp4;*.mov;*.mkv;*.wmv|ËùÓĞÎÄ¼ş (*.*)|*.*||"),
+			this);
+		if (dlg.DoModal() != IDOK)
+			return;
+		// OpenCV ÔÚ Windows ÏÂÊ¹ÓÃÕ­×Ö·ûÂ·¾¶£¬ÕâÀï°´ÏµÍ³ ANSI ´úÂëÒ³×ª»»
+		CStringA pathA(dlg.GetPathName());
+		g_videoFilePath = std::string(pathA.GetString());
+	}
+
+	// Í£µôÉãÏñÍ·Ô¤ÀÀ£¬ÊÓÆµ´¦ÀíÖ»×ß timer14 ÕâÒ»ÌõÏß£¨Óë¡¸ÊÓÆµ¼ÓÔØ¡¹°´Å¥Í¬Ò»Ì×£©
+	KillTimer(13);
+	g_captureFailCount = 0;
+	g_useFrozenFrame = false;
+	g_lastVideoFrame.release();
+	if (g_videoFileCap.isOpened())
+		g_videoFileCap.release();
+	if (!g_videoFileCap.open(g_videoFilePath))
+	{
+		g_videoSourceFlag = 0;
+		AfxMessageBox(_T("ÎŞ·¨´ò¿ªÊÓÆµÎÄ¼ş£¡"));
+		return;
+	}
+	g_videoSourceFlag = 1;
+	g_videoFileCap.set(cv::CAP_PROP_POS_FRAMES, 0);	// ´ÓÍ·²¥
+	RequestProcessReset();	// ½»ÓÉÍ¼Ïñ´¦ÀíÏß³ÌÇå¿Õ ROI / ½»µã×´Ì¬
+
+	// ´ÓÏÖÔÚĞòºÅÆğËã£¬ÖØÖÃÇ°²ĞÁôµÄ¾É½á¹û²»¼ÆÈëÊ× 5 Ö¡
+	{
+		long long seq0 = 0;
+		double tmpLen = 0.0;
+		GetLatestVert87Len(tmpLen, &seq0);
+		g_weldSimSeq = seq0;
+	}
+	g_weldSimFrameMs = GetTickCount();
+	g_weldSimRefLen = 0.0;
+	for (int k = 0; k < kWeldRefFrames; ++k)
+		g_weldSimRefVals[k] = 0.0;
+	g_weldSimRefGot = 0;
+	g_weldSimLowCount = 0;
+	g_weldSimRunning.store(true);
+	SetDlgItemText(IDC_BUTTON_WELD_SIM, _T("Í£Ö¹Ä£Äâ"));
+	SetTimer(14, 200, nullptr);	// ÊÓÆµ»Ø·Å£ºÃ¿ 200ms ¶ÁÒ»Ö¡²¢Í¶µİÊ¶±ğ£¬Óë¡¸ÊÓÆµ¼ÓÔØ¡¹Í¬½ÚÅÄ
+	SetTimer(19, kWeldSimTimerMs, nullptr);	// ÅĞÍ£¼ì²é
+	GetDlgItem(IDC_STATIC1)->SetWindowText(_T("Ä£Äâº¸½Ó: ÕıÔÚ¼ÓÔØÊÓÆµ²¢Ê¶±ğ 87¡ã Ö±Ïß..."));
+	std::cout << "Ä£Äâº¸½Ó: ¿ªÊ¼»Ø·ÅÊÓÆµ " << g_videoFilePath
+		<< "£¨Ö»×ö 87¡ã Ö±ÏßÊ¶±ğ£¬²»¿ØÖÆĞ¡³µ£©£»Ê× " << kWeldRefFrames
+		<< " Ö¡°´Ö±Ïß³¤¶ÈÅÅĞòÈ¡ÖĞÎ»Êı×÷±ê×¼£¬Ö®ºóÁ¬Ğø " << kWeldLostConfirm << " Ö¡¶ÌÓÚ¸ÃÖµ²ÅÍ£Ö¹ÊÓÆµ" << std::endl;
 }
 
 void CPage1Dlg::OnBnClickedButton11()
@@ -3390,8 +4315,13 @@ void CPage1Dlg::OnBnClickedButtonRoiDebug()
 	// ±£Ö¤Õâ¶ÎÁ´Â·Ò»¶¨ÄÜÅÜÍ¨£¬²»ÒÀÀµµ±Ç°ÊÇ·ñÒÑ¾­¼ì³öÁ½¸ö½»µã¡£
 	cv::Rect roi(0, 0, frame.cols, frame.rows);
 	bool has_roi = false;
+	cv::Point2d p1(0, 0), p2(0, 0);	// ¶³½áµÄ½»µã£¨È«Ö¡×ø±ê£©
 	{
 		std::lock_guard<std::mutex> rk(g_procResultLock);
+		// ¶³½á½»µã£ºÖ÷Á÷³Ì×î½üÒ»´ÎÓĞĞ§µÄÁ½¸ö½»µã£¨È«Ö¡×ø±ê£¬¼õ ROI Ô­µãµÄ»»Ëã
+		// ÓÉ roipreprocessImage ×Ô¼º×ö£¬ÕâÀï±£³ÖºÍÖ÷Á÷³ÌÒ»ÑùµÄ¿Ú¾¶£©
+		p1 = g_videoData.lastIntersection;
+		p2 = g_videoData.lastIntersection2;
 		if (!g_videoData.roi_region.empty())
 		{
 			const cv::Rect r = g_videoData.roi_region.back();
@@ -3406,8 +4336,20 @@ void CPage1Dlg::OnBnClickedButtonRoiDebug()
 
 	data.roi_region.push_back(roi);
 	data.input_roicolor = data.inputcolor(roi);
+	// ½»µã¶³½á£º·½ÏòÔöÇ¿ÒªÓÃ½»µã£¨P1 / P2 ¸÷ÅÜ×Ô¼ºµÄÁ½ÌõÉäÏß£©£¬½»µãÎŞĞ§Ê±ÔöÇ¿Õû¶ÎÌø¹ı£¬
+	// µ÷ÊÔÊ±¿´²»µ½¡¸preprocess: dir mean enhance¡¹µÄĞ§¹û£¬ËùÒÔÕâÀï°ÑÉÏÒ»Ö¡µÄ½»µãÒ²Ò»²¢¶³½á¹ıÀ´¡£
+	// ·Ö¸î±¾ÉíÒÑÍ³Ò»Îª×ÔÊÊÓ¦ãĞÖµ£¬²»ÔÙÒÀÀµ½»µã·ÖÇø¡£
+	const bool has_pts = (p1.x > 0 && p1.y > 0 && p2.x > 0 && p2.y > 0);
+	if (has_pts)
+	{
+		data.lastIntersection = p1;
+		data.lastIntersection2 = p2;
+	}
+
 	std::cout << "ROI µ÷ÊÔ: " << (has_roi ? "Ê¹ÓÃÒÑËø¶¨Ìõ´ø" : "ROI Î´Ëø¶¨, ¸ÄÓÃÕûÍ¼")
 		<< " x=" << roi.x << " w=" << roi.width << " h=" << roi.height << std::endl;
+	std::cout << "ROI µ÷ÊÔ: ½»µã" << (has_pts ? "ÒÑ¶³½á" : "ÎŞ(·½ÏòÔöÇ¿Ìø¹ı)")
+		<< " P1=(" << p1.x << "," << p1.y << ") P2=(" << p2.x << "," << p2.y << ")" << std::endl;
 
 	g_showImageDebug = true;
 	ImgProcess process;
@@ -3548,7 +4490,9 @@ void CPage1Dlg::OnBnClickedButton13()
 
 bool CPage1Dlg::Hori_Move(double distance, bool enableCamera)
 {
-	UpdateData(TRUE);
+	// ×¢Òâ£ºÕâÀïÔ­À´Ã¿ÅÄ¶¼ UpdateData(TRUE)£¬»á°Ñ horitemp ´Ó IDC_EDIT9 ¶Á»ØÀ´£¬
+	// ¸²¸Çµô±ê¶¨/»ØÁã×Ô¼ºÉèµÄÒÆ¶¯Á¿£¨±ê¶¨ÒªÇó¡¸ÏÈ 5mm¡¢ÔÙÃ¿²½ 1mm¡¹£¬±»¸²¸Çºó
+	// ·½ÏòºÍ´óĞ¡¶¼²»¶Ô£¬ÉõÖÁÒ»Æô¶¯¾ÍÅĞµ½Î»£©¡£Hori_Move Ö»ÓÃ²ÎÊı distance£¬²»±ØÔÙÈ¡¿Ø¼ş¡£
 	if (!R1.isHoriMove && abs(distance) > 0.05)
 	{
 		R1.isHoriMove = true;
@@ -3621,8 +4565,8 @@ void CPage1Dlg::OnBnClickedButton14()
 
 bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 {
-	// TODO: ÔÚ´ËÌí¼Ó¿Ø¼şÍ¨Öª´¦Àí³ÌĞò´úÂë
-	UpdateData(TRUE);	// ´Ó¿Ø¼ş¶ÁÈ¡Êı¾İ
+	// ×¢Òâ£ºÕâÀïÔ­À´Ã¿ÅÄ¶¼ UpdateData(TRUE)£¬»á°Ñ vertitemp ´Ó IDC_EDIT10 ¶Á»ØÀ´£¬
+	// ¸²¸Çµô±ê¶¨/»ØÁã×Ô¼ºÉèµÄÒÆ¶¯Á¿£¨Í¬ Hori_Move µÄÎÊÌâ£©¡£Verti_Move Ö»ÓÃ²ÎÊı distance¡£
 	if (!R1.isVertiMove && abs(distance) > 0.05)
 	{
 		R1.isVertiMove = true;
@@ -3682,9 +4626,9 @@ bool CPage1Dlg::Verti_Move(double distance, bool enableCamera)
 //   ÓÃÍ¼Ïñ²âÒ»´Î²Ğ²î ¡ú ÒÆ¶¯ ¡ú µ½Î»ºóÔÙ²âÒ»´Î ¡ú ²Ğ²îÈÔ > Èİ²î¾ÍÔÙÒÆ¶¯£¬¡Ü Èİ²î¾ÍÍ£¡£
 // Èİ²î°´ĞèÇóÈ¡ 1£¨½Ç¶È 1¡ã¡¢ÊúÖ±/Ë®Æ½ 1 mm£©£¬±ÈÔ­À´µÄ 0.05 ¿íËÉ£¬±ÜÃâÔÚ²âÁ¿ÔëÉùÉÏ·´¸´Î¢µ÷£»
 // Í¬Ò»ÖáÀÛ¼ÆÒÆ¶¯ kInitMaxIter ´ÎÈÔ²»ÊÕÁ²Ò²»áÍ£ÏÂ²¢´òÓ¡ÈÕÖ¾¡£
-static const double kInitTolAngle = 1.0;	// ¶È£ºÆ«Àë½Ç ¡Ü 1¡ã ²»ÔÙĞı×ª
-static const double kInitTolVerti = 1.0;	// mm£ºÊúÖ±²Ğ²î ¡Ü 1 mm ²»ÔÙÒÆ¶¯
-static const double kInitTolHori = 1.0;		// mm£ºË®Æ½²Ğ²î ¡Ü 1 mm ²»ÔÙÒÆ¶¯
+static const double kInitTolAngle = 0.5;	// ¶È£ºÆ«Àë½Ç ¡Ü 1¡ã ²»ÔÙĞı×ª
+static const double kInitTolVerti = 0.5;	// mm£ºÊúÖ±²Ğ²î ¡Ü 1 mm ²»ÔÙÒÆ¶¯
+static const double kInitTolHori = 0.5;		// mm£ºË®Æ½²Ğ²î ¡Ü 1 mm ²»ÔÙÒÆ¶¯
 static const int    kInitMaxIter = 5;		// Í¬Ò»Öá×î¶àÒÆ¶¯ 5 ´Î
 static const DWORD  kInitMoveTimeoutMs = 60000;	// µ¥´ÎÒÆ¶¯³¬Ê±£¨ÓëÔ­À´ timer10/11 µÄ¶µµ×Ò»ÖÂ£©
 
@@ -4063,7 +5007,7 @@ double CPage1Dlg::CalculateHori()
 	std::cout << "CalculateHori ²É¼¯Ö¡ÂÊ(fps)=" << MeasureCaptureFps(400) << std::endl;
 
 	// ²ÉÑùÁ¿Óë CalibrateHori ÍêÈ«Ò»ÖÂ£º¹Ì¶¨µãµ½¡¸y = Á½½»µãÁ¬ÏßÖĞµã×İ×ø±ê¡¹µÄÓĞ·ûºÅÏñËØ¾àÀë£¬
-	// Ö±½Ó´ú½øË®Æ½ÄâºÏÊ½·´ÍÆÊµ¼ÊĞèÒªÒÆ¶¯µÄ¾àÀë
+	// Ö±½Ó´ú½øË®Æ½ÄâºÏÊ½·´ÍÆÊµ¼ÊĞèÒªÒÆ¶¯µÄ¾àÀë£¨Òò±äÁ¿ = Ô­µãHoriOut - µ±Ç°HoriOut£©
 	const int fixX = g_fixedPointX.load(std::memory_order_relaxed);
 	const int fixY = g_fixedPointY.load(std::memory_order_relaxed);
 	if (fixX < 0 || fixY < 0)
@@ -4341,12 +5285,17 @@ void CPage1Dlg::OnBnClickedButtonVertTest()
 {
 	if (m_vertTestDlg.GetSafeHwnd() == NULL) {// »¹Ã»´´½¨¹ı£¬ÏÈ´´½¨
 		if (!m_vertTestDlg.Create(IDD_VERT_TEST, this)) {
-			AfxMessageBox(_T("´´½¨ÊúÖ±²âÊÔ´°¿ÚÊ§°Ü"));
+			DWORD err = ::GetLastError();
+			CString msg;
+			msg.Format(_T("´´½¨ÊúÖ±²âÊÔ´°¿ÚÊ§°Ü£¨´íÎóÂë %lu£©"), err);
+			AfxMessageBox(msg);
 			return;
 		}
 	}
 	m_vertTestDlg.ShowWindow(SW_SHOW);
-	m_vertTestDlg.SetForegroundWindow();
+	// SetForegroundWindow ÊÜ Windows Ç°Ì¨Ëø¶¨²ßÂÔÏŞÖÆ£¬¾­³£¾²Ä¬Ê§°Ü£¬
+	// ´°¿ÚÆäÊµ¿ªÁËµ«±»Ñ¹ÔÚºóÃæ£¬¿´ÆğÀ´Ïñ¡¸µãÁËÃ»·´Ó¦¡¹£»¸ÄÓÃ BringWindowToTop¡£
+	m_vertTestDlg.BringWindowToTop();
 }
 
 // µ÷ÊÔ°´Å¥£ºÔÚÔ¤ÀÀ»­ÃæÉÏµş¼Ó/È¡ÏûÊúÖ±±ê¶¨Ê¹ÓÃµÄ 75¡ã Hough Ö±Ïß
@@ -4665,3 +5614,38 @@ void CPage1Dlg::OnBnClickedButtonAngleCorr()
 	else
 		std::cout << "½Ç¶ÈÆ«²îĞŞÕı£ºÒÑÆôÓÃ£¬Æ«²î½Ç " << deg << "¡ã£¨½Ç¶È½×¶Î½áÊøºóÉúĞ§£©" << std::endl;
 }
+
+
+// Â¼ÖÆÊÓÆµ£º°´Ò»ÏÂ¿ªÊ¼£¬ÔÙ°´Ò»ÏÂ½áÊø¡£
+// ÎÄ¼ş¹Ì¶¨ÂäÔÚ exe ËùÔÚÄ¿Â¼£¨VS Àï´Ó Debug ÏÂÆô¶¯¾ÍÊÇ Debug\record_ÄêÔÂÈÕ_Ê±·ÖÃë.avi£©¡£
+void CPage1Dlg::OnBnClickedButtonRecord()
+{
+	if (g_recOn.load())
+	{
+		StopRecord();
+		SetDlgItemText(IDC_BTN_RECORD, _T("Â¼ÖÆÊÓÆµ"));
+
+		const long long frames = g_recFrames.load();
+		if (frames > 0)
+		{
+			const double fps = (g_recFps > 0.0) ? g_recFps : 25.0;
+			CString msg;
+			msg.Format(_T("Â¼ÖÆ½áÊø£¬ÒÑ±£´æ¡£\r\n\r\nÎÄ¼ş£º%s\r\n¹² %lld Ö¡£¬Ô¼ %.1f Ãë£¨%.1f fps£©"),
+			           (LPCTSTR)g_recPath, frames, frames / fps, fps);
+			SetDlgItemText(IDC_STATIC_REC, _T("ÒÑ±£´æ£¬¼ûµ¯´°Â·¾¶"));
+			AfxMessageBox(msg, MB_ICONINFORMATION);
+		}
+		else
+		{
+			// Ò»Ö¡¶¼Ã»Ğ´½øÈ¥£º¶à°ëÊÇÂ¼ÖÆÆÚ¼äÃ»ÓĞ»­Ãæ£¨Ã»¿ªÔ¤ÀÀ¡¢Ïà»úÃ»³öÍ¼£©
+			SetDlgItemText(IDC_STATIC_REC, _T("Î´Â¼µ½»­Ãæ"));
+			AfxMessageBox(_T("Ã»ÓĞÂ¼µ½ÈÎºÎ»­Ãæ£¬Î´Éú³ÉÎÄ¼ş¡£\r\nÇëÏÈÈÃÔ¤ÀÀ³öÍ¼£¨¼ÓÔØÍ¼Ïñ / ÊÓÆµ¼ÓÔØ£©ÔÙÂ¼ÖÆ¡£"));
+		}
+		return;
+	}
+
+	StartRecord();
+	SetDlgItemText(IDC_BTN_RECORD, _T("Í£Ö¹Â¼ÖÆ"));
+	RefreshRecordStatus(this);
+}
+

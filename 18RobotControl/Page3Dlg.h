@@ -27,6 +27,9 @@ protected:
 	virtual BOOL OnInitDialog();
 
 	BOOL m_liveOn;			// 「实时图像处理」是否已按下
+	BOOL m_show87; 			// 「显示87度直线」开关：打开时把聚合出的 87° 直线叠成绿色
+	BOOL m_lnValid;			// 本帧取到的 87° 直线是否有效
+	cv::Point2d m_lnA, m_lnB;	// 87° 直线两个端点（全帧像素坐标，与 m_view 同一坐标系）
 	int  m_noDataTicks;		// 连续多少拍没取到新图（区分「刚开」和「真没数据」）
 
 	cv::Mat m_view;			// 最近一张骨架图（原图尺寸，贴图时只做 1:1，绝不缩放）
@@ -45,10 +48,12 @@ protected:
 
 public:
 	afx_msg void OnBnClickedButtonLiveProc();
+	afx_msg void OnBnClickedButtonShow87();	// 显示/隐藏 87° 直线（绿色叠加）
 	afx_msg void OnTimer(UINT_PTR nIDEvent);
 	afx_msg void OnDestroy();
 	afx_msg void OnSize(UINT nType, int cx, int cy);
 	afx_msg void OnLButtonDown(UINT nFlags, CPoint point);
 	afx_msg void OnLButtonUp(UINT nFlags, CPoint point);
 	afx_msg void OnMouseMove(UINT nFlags, CPoint point);
+	afx_msg void OnBnClickedBtnShow87line();
 };
